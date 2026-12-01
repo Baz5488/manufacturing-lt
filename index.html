@@ -611,7 +611,7 @@ const INVOICE_WINDOW_DAYS=60;
 function shipDays(){let v=null;try{v=JSON.parse(localStorage.getItem(MATKEY.shipDays))}catch(e){}return Object.assign({air:3,sea:21,kwe:10},v||{})}
 // air / sea from the invoice number first (also for invoices loaded before this rule)
 // KWE (forwarder, own transit time) first, then the invoice number, then what was found when loading
-function invoiceModeOf(inv){return LTCore.invoiceCarrier([inv.by,inv.vessel,inv.awb].join(" "))||LTCore.invoiceMode(inv.invoiceNo)||LTCore.invoiceMode(inv.file)||inv.mode}
+function invoiceModeOf(inv){return LTCore.invoiceCarrier([inv.by,inv.vessel,inv.awb,inv.file].join(" "))||LTCore.invoiceMode(inv.invoiceNo)||LTCore.invoiceMode(inv.file)||inv.mode}
 function invoiceArrival(inv){const m=invoiceModeOf(inv);return inv.sailing?LTCore.addDays(inv.sailing,shipDays()[m==="air"||m==="kwe"?m:"sea"]):null}
 const MODE_ICON={air:"✈",sea:"🚢",kwe:"✈ KWE"};
 // shipments still on their way: arriving after the factory stock report was printed (earlier ones are in that stock)

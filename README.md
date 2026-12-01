@@ -317,5 +317,5 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - Invoices already saved in the browser are re-read by their number, so there is no need to load them again.
 - This fixes air invoices that were counted as sea (+21 days instead of +3) and so stayed "in transit" too long.
 - **KWE** (Kintetsu World Express) shipments take **10 days** to the factory, editable in Master Data as *KWE days*.
-  - An invoice is KWE when its *BY* / *VESSEL* / *AWB* text contains `KWE` or `KINTETSU`. This check comes before the A / S number rule.
+  - An invoice is KWE when its *BY* / *VESSEL* / *AWB* text or its file name contains `KWE` or `KINTETSU`. A real KWE invoice has `BY: A_KWE-NCOO`, `VESSEL OR: KINTETSU WORLD EXPRESS` and `_KWE` in its file name. This check comes before the A / S number rule.
   - KWE shipments show as **✈ KWE** in the In transit column, and the status line counts them separately.

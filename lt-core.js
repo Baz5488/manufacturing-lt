@@ -884,7 +884,7 @@
     // air / sea: the invoice number (IV2611A046 = air, IV2612S001 = sea), else a courier / air named in BY / VESSEL
     const awb = str(val("AWB NO."));
     // forwarders with their own transit time (KWE = Kintetsu World Express) come first, then the invoice number
-    const mode = invoiceCarrier(by + " " + vessel + " " + awb) || invoiceMode(invoiceNo) || invoiceMode(fileName) || invoiceMode(fileName) || (/(fdx|fedex|dhl|ups|ems|awb|\bair\b|h\/c|hand ?carry)/i.test(by + " " + vessel + " " + str(val("AWB NO."))) ? "air" : "sea");
+    const mode = invoiceCarrier(by + " " + vessel + " " + awb + " " + str(fileName)) || invoiceMode(invoiceNo) || invoiceMode(fileName) || invoiceMode(fileName) || (/(fdx|fedex|dhl|ups|ems|awb|\bair\b|h\/c|hand ?carry)/i.test(by + " " + vessel + " " + str(val("AWB NO."))) ? "air" : "sea");
     return { invoiceNo, date, sailing, by, vessel, awb, mode, sheet: attached, lines };
   }
 
