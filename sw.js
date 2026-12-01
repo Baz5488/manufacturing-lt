@@ -1,5 +1,5 @@
-const CACHE="mfg-lt-v3-21";
-const ASSETS=["./","./index.html","./manifest.json","./icon.svg","./lt-core.js?v=3.21","./vendor/xlsx.full.min.js"];
+const CACHE="mfg-lt-v3-22";
+const ASSETS=["./","./index.html","./manifest.json","./icon.svg","./lt-core.js?v=3.22","./vendor/xlsx.full.min.js"];
 
 self.addEventListener("install", event => {
   event.waitUntil(

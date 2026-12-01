@@ -856,6 +856,8 @@
     }
     return -1;
   }
+  /** Invoice number rule: IV + YYMM + A (air) / S (sea) + number, e.g. IV2611A046 = air no. 46 of Nov 2026. */
+  function invoiceMode(no) { const m = str(no).toUpperCase().match(/^IV\d{4}([AS])\d+/); return m ? (m[1] === "A" ? "air" : "sea") : null; }
   function isInvoiceWorkbook(sheets) { return Object.values(sheets || {}).some(r => invoiceLineHeader(r) >= 0); }
   function parseInvoiceWorkbook(sheets, fileName) {
     const names = Object.keys(sheets || {});
@@ -877,7 +879,8 @@
     const date = dateOf(val("DATE"));
     const sailing = dateOf(val("SAILING ON OR ABOUT")) || date;
     const by = str(val("BY")), vessel = str(val("VESSEL OR")) || str(val("VESSEL / AWB NO."));
-    const mode = /(fdx|fedex|dhl|ups|ems|awb|\bair\b|h\/c|hand ?carry)/i.test(by + " " + vessel + " " + str(val("AWB NO."))) ? "air" : "sea";
+    // air / sea: the invoice number (IV2611A046 = air, IV2612S001 = sea), else a courier / air named in BY / VESSEL
+    const mode = invoiceMode(invoiceNo) || invoiceMode(fileName) || (/(fdx|fedex|dhl|ups|ems|awb|\bair\b|h\/c|hand ?carry)/i.test(by + " " + vessel + " " + str(val("AWB NO."))) ? "air" : "sea");
     return { invoiceNo, date, sailing, by, vessel, mode, sheet: attached, lines };
   }
 
@@ -1028,5 +1031,5 @@
   }
 
   return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
-    MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
+    MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, invoiceMode, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
