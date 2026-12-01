@@ -173,6 +173,16 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div id="stockStatus" class="muted"></div>
 <p class="muted">E.g. the factory <b>Report Stock Value</b> (.xlsx). Columns found by header: part (Item ID / Company PN / Item Code / Part No / 品番), stock (Qty / Free Stock / Available / Stock), and U/M and Location when present. Quantities in other units of the same kind are converted (e.g. BOM mm → stock Mtr).</p></div>
 </div>
+<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px"><label>③ In transit to the factory · export invoices <span class="muted">(輸出03_インボイス(通関))</span></label>
+<div class="actions"><button class="secondary" id="loadInvoiceDirBtn">Load invoice folder</button><button class="secondary" id="loadInvoiceFilesBtn">Load invoice files</button><button class="secondary" id="clearInvoices">Remove</button>
+<input id="loadInvoiceDir" type="file" webkitdirectory multiple style="display:none"><input id="loadInvoiceFiles" type="file" accept=".xlsx,.xls" multiple style="display:none"></div>
+<div id="invoiceStatus" class="muted"></div>
+<div class="form-row" style="margin-top:8px">
+<div class="field"><label>Air (FedEx / DHL …) <span class="muted">days to factory</span></label><input id="airDays" type="number" min="0" step="1"></div>
+<div class="field"><label>Sea <span class="muted">days to factory</span></label><input id="seaDays" type="number" min="0" step="1"></div>
+</div>
+<p class="muted">Pick the invoice folder (or some .xlsx files); invoices shipped in the last 60 days are read: part no. and qty from the attached sheet (AS…), ship date from <i>SAILING ON OR ABOUT</i>, air or sea from <i>BY</i> / <i>VESSEL</i>. Arrival = ship date + air / sea days. A shipment counts as <b>in transit</b> while it arrives after the factory stock report's print date — earlier ones are taken to be in the factory stock. Loading again adds new invoices.</p>
+</div>
 <div class="form-row" style="margin-top:10px">
 <div class="field"><label>Warehouse → factory transit <span class="muted">(days)</span></label><input id="transitDays" type="number" min="0" step="1"><div class="muted">Days to bring parts from S3000 / S4000 to the factory: added to warehouse stock (today + transit) and to 次の納期.</div></div>
 <div class="field"><label>Items not checked <span class="muted">(comma-separated)</span></label><input id="skipItems" type="text"><div class="muted">BOM lines whose part number or description contains one of these (any case) are not checked — e.g. standard factory items made in-house such as <code>Barcode</code>.</div></div>
@@ -222,10 +232,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.20 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.21 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.20"></script>
+<script src="lt-core.js?v=3.21"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -276,6 +286,10 @@ function init(){
  $("skipItems").value=skipItems().join(", ");$("skipItems").onchange=()=>{try{localStorage.setItem(MATKEY.skip,JSON.stringify($("skipItems").value.split(/[,\n]/).map(x=>x.trim()).filter(Boolean)))}catch(e){}$("skipItems").value=skipItems().join(", ")};
  $("transitDays").value=transitDays();$("transitDays").onchange=()=>{try{localStorage.setItem(MATKEY.transit,String(Math.max(0,Math.round(Number($("transitDays").value)||0))))}catch(e){}$("transitDays").value=transitDays()};
  for(const kind of ["Stock","Orders"]){$("load"+kind+"Btn").onclick=()=>$("load"+kind).click();$("load"+kind).onchange=e=>loadMaterialFile(e,kind.toLowerCase());$("clear"+kind).onclick=()=>{try{localStorage.removeItem(MATKEY[kind.toLowerCase()])}catch(e){}renderMaterialData()}}
+ $("loadInvoiceDirBtn").onclick=()=>$("loadInvoiceDir").click();$("loadInvoiceFilesBtn").onclick=()=>$("loadInvoiceFiles").click();
+ $("loadInvoiceDir").onchange=loadInvoices;$("loadInvoiceFiles").onchange=loadInvoices;
+ $("clearInvoices").onclick=()=>{try{localStorage.removeItem(MATKEY.invoices)}catch(e){}renderMaterialData()};
+ for(const [id,k] of [["airDays","air"],["seaDays","sea"]]){$(id).value=shipDays()[k];$(id).onchange=()=>{const d=shipDays();d[k]=Math.max(0,Math.round(Number($(id).value)||0));try{localStorage.setItem(MATKEY.shipDays,JSON.stringify(d))}catch(e){}$(id).value=d[k];renderMaterialData()}}
  renderAll(); renderHistory(); renderDefaultStatus(); renderMaterialData();
  prefillFromURL();
 }
@@ -590,7 +604,35 @@ function recordBooking(r,capEtd,note){
 }
 
 // ---- Material readiness: BOM (Analyzer) vs factory stock and PRONES (S3000/S4000 在庫・手配 extract) ----
-const MATKEY={stock:"manufacturing_lt_v2_material_stock",orders:"manufacturing_lt_v2_material_prones",transit:"manufacturing_lt_v2_material_transit",use:"manufacturing_lt_v2_material_prones_use",skip:"manufacturing_lt_v2_material_skip"};
+const MATKEY={stock:"manufacturing_lt_v2_material_stock",orders:"manufacturing_lt_v2_material_prones",transit:"manufacturing_lt_v2_material_transit",use:"manufacturing_lt_v2_material_prones_use",skip:"manufacturing_lt_v2_material_skip",invoices:"manufacturing_lt_v2_material_invoices",shipDays:"manufacturing_lt_v2_material_ship_days"};
+// ---- in transit: export invoices company -> factory ----
+const INVOICE_WINDOW_DAYS=60;
+function shipDays(){let v=null;try{v=JSON.parse(localStorage.getItem(MATKEY.shipDays))}catch(e){}return Object.assign({air:3,sea:21},v||{})}
+function invoiceArrival(inv){return inv.sailing?LTCore.addDays(inv.sailing,shipDays()[inv.mode==="air"?"air":"sea"]):null}
+// shipments still on their way: arriving after the factory stock report was printed (earlier ones are in that stock)
+function stockDate(){const s=materialData("stock");return s?(s.printed||String(s.loaded||"").slice(0,10)):localISODate(new Date())}
+function transitShipments(){const d=materialData("invoices");if(!d)return null;const cut=stockDate(),out=[];
+ for(const inv of d.invoices){const arr=invoiceArrival(inv);if(!arr||arr<=cut)continue;for(const l of inv.lines)out.push({key:l.key,partNo:l.partNo,qty:l.qty,unit:l.unit,arrival:arr,invoiceNo:inv.invoiceNo,mode:inv.mode})}
+ return out}
+async function loadInvoices(e){
+ const files=[...e.target.files].filter(f=>/\.xlsx?$/i.test(f.name)&&!/^~\$/.test(f.name));e.target.value="";if(!files.length)return;
+ const since=LTCore.addDays(localISODate(new Date()),-INVOICE_WINDOW_DAYS),sinceYM=since.slice(2,4)+since.slice(5,7);
+ // recent files only: the year-month in the name (IV2612A004 = 2026-12), else the file date
+ const recent=files.filter(f=>{const m=f.name.match(/IV(\d{4})/i);return m?m[1]>=sinceYM:localISODate(new Date(f.lastModified))>=since});
+ $("invoiceStatus").innerHTML=`Reading ${recent.length} recent file(s) of ${files.length}…`;
+ try{await loadXlsxLib()}catch(err){$("invoiceStatus").innerHTML=`<span style="color:var(--red)">✕ ${esc(err.message)}</span>`;return}
+ const old=materialData("invoices"),byNo={};(old?old.invoices:[]).forEach(i=>byNo[i.invoiceNo]=i);
+ let added=0,failed=[];
+ for(const f of recent){try{const wb=XLSX.read(await f.arrayBuffer(),{type:"array",cellDates:true}),sheets={};
+   wb.SheetNames.forEach(n=>sheets[n]=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:"",raw:true}));
+   if(!LTCore.isInvoiceWorkbook(sheets))continue;
+   const inv=LTCore.parseInvoiceWorkbook(sheets,f.name);inv.file=f.name;if(!inv.lines.length)continue;
+   if(!byNo[inv.invoiceNo])added++;byNo[inv.invoiceNo]=inv}catch(err){failed.push(f.name)}}
+ const invoices=Object.values(byNo).filter(i=>(i.sailing||i.date||"9999")>=since).sort((a,b)=>(b.sailing||"")<(a.sailing||"")?-1:1);
+ try{localStorage.setItem(MATKEY.invoices,JSON.stringify({invoices,loaded:new Date().toISOString()}))}catch(err){$("invoiceStatus").innerHTML='<span style="color:var(--red)">✕ Too much data to keep in this browser.</span>';return}
+ renderMaterialData();
+ $("invoiceStatus").insertAdjacentHTML("afterbegin",`<div class="notice good" style="margin:6px 0">✓ ${added} new invoice(s) read${failed.length?` — could not read: ${failed.map(esc).join(", ")}`:""}.</div>`);
+}
 // items not checked: default "Barcode" (standard factory item, not on the drawing)
 function skipItems(){try{const v=JSON.parse(localStorage.getItem(MATKEY.skip));if(Array.isArray(v))return v}catch(e){}return ["Barcode"]}
 function materialData(kind){try{return JSON.parse(localStorage.getItem(MATKEY[kind]))}catch(e){return null}}
@@ -625,12 +667,16 @@ function renderMaterialData(){
  else if(o.format==="stock-orders")$("ordersStatus").innerHTML=`✓ <b>${esc(o.file)}</b> — ${fmtNum(o.rows)} part(s)${o.extracted?`, extracted ${formatDate(new Date(o.extracted+"T00:00:00"))}`:""}, loaded ${materialAge(o)}.<br>Stock <code>${o.stockColumns.map(esc).join("</code> <code>")}</code> from <code>${esc(o.sheet)}</code>; ${o.historySheet?`${fmtNum(o.historyOrders)} open order(s) from <code>${esc(o.historySheet)}</code>${o.withOrderParts?" (incl. parts with orders but no stock)":'. <span style="color:var(--amber)">Parts with open orders but no stock are not in this extract</span>'}`:'<span style="color:var(--amber)">no 手配履歴 sheet — only one open order per part is known</span>'}.`;
  else if(o.format==="items")$("ordersStatus").innerHTML=`✓ <b>${esc(o.file)}</b> — ${fmtNum(o.rows)} part(s), updated ${materialAge(o)}.<br>Stock <code>${o.stockColumns.map(esc).join("</code> <code>")||"—"}</code>, open orders <code>${esc(o.columns.open||"—")}</code>, next delivery <code>${esc(o.columns.eta||"—")}</code>`;
  else $("ordersStatus").innerHTML=`✓ <b>${esc(o.file)}</b> (PO list, sheet ${esc(o.sheet)}) — ${fmtNum(o.rows)} open order line(s)${o.skipped?`, ${fmtNum(o.skipped)} closed / received skipped`:""}, loaded ${materialAge(o)}.<br>Columns: part <code>${esc(o.columns.part)}</code>, open qty <code>${esc(o.columns.open)}</code>${o.columns.eta?`, ETA <code>${esc(o.columns.eta)}</code>`:' — <span style="color:var(--red)">no ETA column found</span>'}`;
+ const iv=materialData("invoices");
+ if(!iv||!iv.invoices.length)$("invoiceStatus").innerHTML="Not loaded — material already shipped to the factory is not seen.";
+ else{const tr=transitShipments()||[],invs=new Set(tr.map(t=>t.invoiceNo)),fdx=d=>formatDate(new Date(d+"T00:00:00"));
+  $("invoiceStatus").innerHTML=`✓ ${fmtNum(iv.invoices.length)} invoice(s), shipped ${fdx(iv.invoices[iv.invoices.length-1].sailing)} – ${fdx(iv.invoices[0].sailing)}, loaded ${materialAge(iv)}.<br><b>${invs.size}</b> in transit now (${fmtNum(tr.length)} line(s)) — arriving after ${fdx(stockDate())}${materialData("stock")?" (factory stock print date)":" (today; no factory stock loaded)"}.`}
  const cols=o&&(o.format==="items"||o.format==="stock-orders")?o.locations||o.stockColumns:[],use=pronesUse(o);
  $("pronesUse").innerHTML=cols.length?cols.map(c=>`<label class="check"><input type="checkbox" data-use="${esc(c)}" ${use.includes(c)?"checked":""}> ${esc(c)}${o.stockColumns.includes(c)?"":' <span class="muted">(orders only)</span>'}</label>`).join(""):'<span class="muted">Load the PRONES file first.</span>';
  $("pronesUse").querySelectorAll("input").forEach(x=>x.onchange=()=>{try{localStorage.setItem(MATKEY.use,JSON.stringify([...$("pronesUse").querySelectorAll("input:checked")].map(i=>i.dataset.use)))}catch(e){}});
 }
-const MAT_STATUS={stock:["Factory stock","ok"],prones:["Warehouse stock","ok"],ordered:["On order — in time","ok"],late:["Late","bad"],short:["Not enough — order","bad"],"no-eta":["On order — no date","bad"],"not-found":["No warehouse stock — order","bad"],unit:["Length needed — check by hand","warn"],unknown:["No BOM qty","warn"],incomplete:["Part no. incomplete — check drawing","warn"],skipped:["Not checked","ok"]};
-const MAT_ORDER=["not-found","no-eta","short","late","incomplete","unit","unknown","ordered","prones","stock","skipped"];
+const MAT_STATUS={stock:["Factory stock","ok"],transit:["In transit","ok"],prones:["Warehouse stock","ok"],ordered:["On order — in time","ok"],late:["Late","bad"],short:["Not enough — order","bad"],"no-eta":["On order — no date","bad"],"not-found":["No warehouse stock — order","bad"],unit:["Length needed — check by hand","warn"],unknown:["No BOM qty","warn"],incomplete:["Part no. incomplete — check drawing","warn"],skipped:["Not checked","ok"]};
+const MAT_ORDER=["not-found","no-eta","short","late","incomplete","unit","unknown","ordered","prones","transit","stock","skipped"];
 function checkMaterialReadiness(r){
  const box=$("materialBox"),fd=d=>formatDate(new Date(d+"T00:00:00")),today=localISODate(new Date());
  const bom=importSource&&importSource.bom||[];
@@ -639,8 +685,8 @@ function checkMaterialReadiness(r){
  // materials are needed at the shop when production starts after the drawing breakdown
  const start=r.backward?(r.backward.latestStart<today?today:r.backward.latestStart):r.startDate;
  const needBy=LTCore.addDays(start<today?today:start,r.drawingDays),use=pronesUse(o),transit=transitDays();
- const m=LTCore.checkMaterials(bom,{stock:s&&s.items,stockInfo:s&&s.info,prones:items?o.items:null,pronesUse:use,orders:o&&!items?o.orders:null,transitDays:transit,skip:skipItems()},{qty:r.qty,needBy,today});
- if(m.status==="no-data"){box.innerHTML=`<div class="cap muted">📦 Material readiness: ${bom.length} BOM line(s) to check — load the factory stock and the PRONES 在庫・手配 file in Master Data → Material Readiness.</div>`;return}
+ const m=LTCore.checkMaterials(bom,{stock:s&&s.items,stockInfo:s&&s.info,prones:items?o.items:null,pronesUse:use,orders:o&&!items?o.orders:null,transitDays:transit,skip:skipItems(),transit:transitShipments()},{qty:r.qty,needBy,today});
+ if(m.status==="no-data"&&!m.hasTransit){box.innerHTML=`<div class="cap muted">📦 Material readiness: ${bom.length} BOM line(s) to check — load the factory stock and the PRONES 在庫・手配 file in Master Data → Material Readiness.</div>`;return}
  const c=m.counts,ref=m.readyDate||m.latestKnown;
  const etd=m.delayDays?LTCore.addDays(r.etd,m.delayDays):r.etd;
  r.material={status:m.status,delayDays:m.delayDays,etd:m.delayDays&&!r.backward?etd:null,
@@ -675,22 +721,24 @@ function checkMaterialReadiness(r){
   return `<tr><td><b>${esc(l.companyPn||l.partNo)}</b>${l.companyPn&&l.partNo&&l.partNo!==l.companyPn?`<div class="muted">${esc(l.partNo)}</div>`:""}<div class="muted">${esc(l.description)}</div></td>
    <td class="right">${l.need===null?"—":fmtQty(l.need)+u}${l.need!==null?`<div class="muted">${fmtQty(l.perUnit)} × ${r.qty}</div>`:""}</td>
    ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock)+(l.presenceOnly&&l.stockUnit?" "+esc(l.stockUnit):""):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
+   ${m.hasTransit?`<td>${(l.transit||[]).map(t=>`<div style="white-space:nowrap${l.transitUsed&&l.transitUsed.includes(t)?"":";opacity:.75"}">${fmtQty(t.qty)} · ${t.mode==="air"?"✈":"🚢"} ${fd(t.arrival)}<div class="muted" style="font-size:11px">${esc(t.invoiceNo)}</div></div>`).join("")||'<span class="muted">—</span>'}</td>`:""}
    ${m.hasProNES?`<td class="right">${pStockCell(l)}</td>`:""}
    <td>${poCell||'<span class="muted">—</span>'}</td>
    <td>${l.readyDate?fd(l.readyDate)+(l.estimated?`<div class="muted">est. ${l.leadTimeDays}d purchase LT</div>`:"")+(l.etaUncertain?'<div class="muted">next delivery only</div>':""):"—"}</td>
    <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.skippedBy?`<div class="muted">matches “${esc(l.skippedBy)}”</div>`:""}${l.presenceOnly?`<div style="color:var(--amber);font-size:12px">stock yes/no only — no length (BOM ${esc(l.unit||"?")}, stock ${l.unitMismatch.map(esc).join(", ")})</div>`:""}</td></tr>`};
- const okSt=["stock","prones","ordered","skipped"],bad=lines.filter(l=>!okSt.includes(l.status)),good=lines.filter(l=>okSt.includes(l.status));
- const thead=`<thead><tr><th>Part</th><th class="right">Need</th>${m.hasStock?'<th class="right">Factory</th>':""}${m.hasProNES?'<th class="right">Warehouse (PRONES)</th>':""}<th>Open orders</th><th>Ready</th><th></th></tr></thead>`;
- const data=[o?`PRONES: ${esc(o.file)} (${o.extracted?"extracted "+fd(o.extracted):materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");
+ const okSt=["stock","transit","prones","ordered","skipped"],bad=lines.filter(l=>!okSt.includes(l.status)),good=lines.filter(l=>okSt.includes(l.status));
+ const thead=`<thead><tr><th>Part</th><th class="right">Need</th>${m.hasStock?'<th class="right">Factory</th>':""}${m.hasTransit?'<th>In transit</th>':""}${m.hasProNES?'<th class="right">Warehouse (PRONES)</th>':""}<th>Open orders</th><th>Ready</th><th></th></tr></thead>`;
+ const ivd=materialData("invoices");
+ const data=[ivd?`invoices: ${fmtNum(ivd.invoices.length)} (${materialAge(ivd)})`:'<span style="color:var(--amber)">no invoices (in transit not seen)</span>',o?`PRONES: ${esc(o.file)} (${o.extracted?"extracted "+fd(o.extracted):materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");
  box.innerHTML=`<div class="cap"><h3>📦 Material readiness · ${m.lines.length} part(s) × Qty ${r.qty}</h3>${head}
-  <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Checked: factory stock → warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders into ${use.map(esc).join(" / ")||"—"}. Stock is not reserved for other orders. Data: ${data}.</p>
+  <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Checked: factory stock → ${m.hasTransit?"in transit (invoices, ✈ +"+shipDays().air+" / 🚢 +"+shipDays().sea+" days) → ":""}warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders into ${use.map(esc).join(" / ")||"—"}. Stock is not reserved for other orders. Data: ${data}.</p>
   ${bad.length?`<div style="overflow:auto"><table>${thead}<tbody>${bad.map(row).join("")}</tbody></table></div>`:""}
-  ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${[c.stock?`${c.stock} factory stock`:"",c.prones?`${c.prones} warehouse stock`:"",c.ordered?`${c.ordered} on order in time`:"",c.skipped?`${c.skipped} not checked`:""].filter(Boolean).join(", ")})</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
+  ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${[c.stock?`${c.stock} factory stock`:"",c.transit?`${c.transit} in transit`:"",c.prones?`${c.prones} warehouse stock`:"",c.ordered?`${c.ordered} on order in time`:"",c.skipped?`${c.skipped} not checked`:""].filter(Boolean).join(", ")})</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
   ${m.lines.some(l=>(l.openOrders||[]).some(p=>p.answered===false))?'<p class="muted" style="margin:6px 0 0">* 手配納期 — the supplier has not replied yet (no 回答納期).</p>':""}
   <p style="margin:8px 0 0"><button class="secondary small" id="matExport">Export material list (CSV)</button></p></div>`;
  $("matExport").onclick=()=>{
-  const rows=[["Status","Company PN","Part No","Description","Unit","Per harness","Qty","Need","Factory item","Location","Factory stock","PRONES stock counted","PRONES stock (all)","Open orders counted","Orders (warehouse PO qty date)","Ready","Short","Needed by"],
-   ...lines.map(l=>[MAT_STATUS[l.status][0],l.companyPn,l.partNo,l.description,l.unit,l.perUnit??"",r.qty,l.need??"",l.stockId,l.location,l.stock,l.pronesStock,l.prones?Object.entries(l.prones.stock).map(([k,v])=>`${k} ${v}`).join("; "):"",l.onOrder,l.pos.map(p=>`${p.loc||""} ${p.poNo} ${p.open} ${p.eta||"no date"}`).concat((l.otherOrders||[]).map(p=>`(not counted) ${p.loc} ${p.poNo} ${p.open} ${p.eta||"no date"}`)).join("; "),l.readyDate||"",l.shortBy||"",needBy])];
+  const rows=[["Status","Company PN","Part No","Description","Unit","Per harness","Qty","Need","Factory item","Location","Factory stock","In transit (invoice qty arrival)","PRONES stock counted","PRONES stock (all)","Open orders counted","Orders (warehouse PO qty date)","Ready","Short","Needed by"],
+   ...lines.map(l=>[MAT_STATUS[l.status][0],l.companyPn,l.partNo,l.description,l.unit,l.perUnit??"",r.qty,l.need??"",l.stockId,l.location,l.stock,(l.transit||[]).map(t=>`${t.invoiceNo} ${t.qty} ${t.mode} ${t.arrival}`).join("; "),l.pronesStock,l.prones?Object.entries(l.prones.stock).map(([k,v])=>`${k} ${v}`).join("; "):"",l.onOrder,l.pos.map(p=>`${p.loc||""} ${p.poNo} ${p.open} ${p.eta||"no date"}`).concat((l.otherOrders||[]).map(p=>`(not counted) ${p.loc} ${p.poNo} ${p.open} ${p.eta||"no date"}`)).join("; "),l.readyDate||"",l.shortBy||"",needBy])];
   const name=(importSource.drawingNo||"order").replace(/[^\w.-]+/g,"_");
   download(`materials_${name}.csv`,rows.map(x=>x.map(v=>`"${String(v).replaceAll('"','""')}"`).join(",")).join("\n"),"text/csv");
  };

@@ -289,3 +289,23 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
   - it is left out of the material-ready date;
   - the result asks for a check on the drawing.
 - **Items not checked** (Master Data → Material Readiness, comma-separated, default `Barcode`): a BOM line is not checked when its part number or description contains one of these words (any case). Use it for standard factory items made in-house that are not in the stock lists. Such lines show **Not checked** in the ready group.
+
+## V3.21 update — material in transit to the factory (export invoices)
+- Material already shipped from the company to the factory used to be invisible: it has left S3000 / S4000 in PRONES but is not yet in the factory's Report Stock Value. The Planner now reads the **export invoices** from `輸出03_インボイス(通関)`.
+- **Master Data → Material Readiness → ③ In transit**:
+  - **Load invoice folder** reads the whole folder in one pick; **Load invoice files** takes selected .xlsx files.
+  - Only invoices of the last 60 days are read. The year-month in the file name (IV**2612**A004 = 2026-12) is used, else the file date.
+  - Loading again adds new invoices; invoices older than 60 days are dropped.
+- **What is read from each invoice**:
+  - part no., qty and unit from the attached sheet (`AS…`: CONTROL NO. | … | PART NO. | PART NAME | ORIGIN | QTY | UNIT, up to the TOTAL row);
+  - invoice no., ship date (*SAILING ON OR ABOUT*);
+  - **air or sea**: air when *BY* / *VESSEL* names a courier or air (FedEx `C_FDX`, DHL, UPS, AWB …), otherwise sea.
+- **Arrival** = ship date + **air 3 days** / **sea 21 days**, editable in Master Data.
+- A shipment counts as **in transit** while its arrival is after the factory stock report's print date. Earlier arrivals are taken to be in that stock already. Without a factory stock file, today is used.
+- **Check order**:
+  1. factory stock;
+  2. in-transit shipments and S3000 / S4000 stock (+ warehouse transit days), **whichever arrives first**; on the same day the shipment is used first;
+  3. open PRONES orders.
+- The result table gets an **In transit** column: qty · ✈ / 🚢 arrival date · invoice no. Shipments not needed for the order are shown faded. A part covered this way shows the status **In transit**.
+- The export CSV gets an *In transit* column. Invoice units `Mtr-R` / `Mtr-` count as metres.
+- Core: `LTCore.parseInvoiceWorkbook(sheets, fileName)`, `LTCore.isInvoiceWorkbook(sheets)`, `checkMaterials(bom, { …, transit: [ { key, partNo, qty, unit, arrival, invoiceNo, mode } ] })`.

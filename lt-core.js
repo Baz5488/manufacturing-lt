@@ -649,7 +649,8 @@
     g: ["g", "gr", "gram", "grams"], kg: ["kg"], ml: ["ml"], l: ["l", "ltr", "liter", "litre"]
   };
   const UNIT_BASE = { m: ["len", 1], mm: ["len", 0.001], cm: ["len", 0.01], g: ["mass", 1], kg: ["mass", 1000], ml: ["vol", 1], l: ["vol", 1000] };
-  function unitOf(u) { const k = str(u).toLowerCase().replace(/\.$/, ""); if (!k) return null; for (const [n, a] of Object.entries(UNITS)) if (a.includes(k)) return n; return k; }
+  // "Mtr-R" / "Mtr-" (invoice units for reels / cut lengths) are metres too
+  function unitOf(u) { const k = str(u).toLowerCase().replace(/\.$/, "").replace(/-r?$/, ""); if (!k) return null; for (const [n, a] of Object.entries(UNITS)) if (a.includes(k)) return n; return k; }
   /** Factor to turn a quantity in `from` into `to`; 1 when either is unknown or both are the same, null when they cannot be converted. */
   function unitFactor(from, to) {
     const a = unitOf(from), b = unitOf(to);
@@ -829,6 +830,58 @@
   }
 
   /**
+   * Export invoice workbook from the company to the factory (輸出03_インボイス(通関), e.g. IV2612A004.xlsx; sheets: { name: rows }):
+   *   AS…  attached sheet: INVOICE NO. / DATE / BY (e.g. "C_FDX-NCOO") / VESSEL / AWB NO. above the line table
+   *        CONTROL NO. | PACKAGE NO. | CARTON NO. | PART NO. | PART NAME | ORIGIN | QTY | UNIT | … (ends at the TOTAL row)
+   *   IV…  invoice: SAILING ON OR ABOUT (ship date), VESSEL OR (e.g. FEDEX EXPRESS)
+   * -> { invoiceNo, date, sailing, by, vessel, mode: "air" | "sea", lines: [ { key, partNo, name, qty, unit } ] }.
+   * mode = "air" when BY / VESSEL names a courier or air (FedEx, DHL, UPS, AWB, AIR, H/C), else "sea".
+   */
+  function labelValue(rows, label) {
+    const want = colKey(label);
+    for (let i = 0; i < rows.length && i < 60; i++) {
+      const row = rows[i] || [];
+      for (let j = 0; j < row.length; j++) {
+        if (colKey(row[j]) !== want) continue;
+        for (let c = j + 1; c < row.length; c++) if (str(row[c])) return row[c];
+        for (let d = 1; d <= 2; d++) { const nx = rows[i + d] || []; for (let c = j; c < nx.length; c++) if (str(nx[c])) return nx[c]; }
+      }
+    }
+    return "";
+  }
+  function invoiceLineHeader(rows) {
+    for (let i = 0; i < Math.min(30, (rows || []).length); i++) {
+      const k = (rows[i] || []).map(colKey);
+      if (k.includes("partno") && k.includes("qty") && (k.includes("controlno") || k.includes("cartonno") || k.includes("partname"))) return i;
+    }
+    return -1;
+  }
+  function isInvoiceWorkbook(sheets) { return Object.values(sheets || {}).some(r => invoiceLineHeader(r) >= 0); }
+  function parseInvoiceWorkbook(sheets, fileName) {
+    const names = Object.keys(sheets || {});
+    const attached = names.find(n => invoiceLineHeader(sheets[n]) >= 0);
+    if (!attached) throw new Error("No invoice line sheet (PART NO. / QTY) found.");
+    const rows = sheets[attached], h = invoiceLineHeader(rows), keys = rows[h].map(colKey);
+    const iP = keys.indexOf("partno"), iN = keys.indexOf("partname"), iQ = keys.indexOf("qty"), iU = keys.indexOf("unit");
+    const lines = [];
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      if (row.some(c => /^total$/i.test(str(c)))) break;
+      const partNo = str(row[iP]), q = numOf(row[iQ]), key = partKey(partNo);
+      if (!key || !q) continue;
+      lines.push({ key, partNo, name: iN >= 0 ? str(row[iN]) : "", qty: q, unit: iU >= 0 ? str(row[iU]) : "" });
+    }
+    const all = names.map(n => sheets[n]);
+    const val = label => { for (const r of [rows].concat(all)) { const v = labelValue(r, label); if (str(v)) return v; } return ""; };
+    const invoiceNo = str(val("INVOICE NO.")) || str(fileName).replace(/\.[^.]+$/, "");
+    const date = dateOf(val("DATE"));
+    const sailing = dateOf(val("SAILING ON OR ABOUT")) || date;
+    const by = str(val("BY")), vessel = str(val("VESSEL OR")) || str(val("VESSEL / AWB NO."));
+    const mode = /(fdx|fedex|dhl|ups|ems|awb|\bair\b|h\/c|hand ?carry)/i.test(by + " " + vessel + " " + str(val("AWB NO."))) ? "air" : "sea";
+    return { invoiceNo, date, sailing, by, vessel, mode, sheet: attached, lines };
+  }
+
+  /**
    * Check every BOM line: factory stock, then PRONES warehouse stock, then open purchase orders.
    * bom:   [ { partNo, companyPn, description, category, qty (per harness), unit, leadTimeDays } ]
    * data:  { stock: parseStockTable().items | null,                       factory stock (at the shop: ready today)
@@ -844,6 +897,8 @@
    * A line whose BOM unit cannot be converted to the stock unit (e.g. a wire in Pcs vs stock in Mtr) is checked for
    * "in stock or not" only (presenceOnly: the first source with any quantity covers it).
    * "incomplete": part number with "?" (not fully read by the Analyzer) - checked by hand, out of the ready date.
+   * data.transit: shipments on their way to the factory (export invoices), used after factory stock, together with PRONES
+   *   stock in date order (status "transit").
    * "skipped": part number / description contains a data.skip entry (e.g. "Barcode") - not checked.
    * Summary: readyDate = latest line ready date (null when a line has no date; latestKnown = latest of the dated lines),
    * delayDays = (readyDate or latestKnown) − needBy, ≥ 0. Overall status: "ready" | "check" | "action" | "late" | "blocked"
@@ -860,6 +915,9 @@
     const later = (iso, days) => iso && days ? addDays(iso, days) : iso;
     const byPart = {};
     for (const o of orders || []) for (const k of o.keys || [o.part]) (byPart[k] = byPart[k] || []).push(o);
+    // in transit to the factory (export invoices): [ { key, partNo, qty, unit, arrival, invoiceNo, mode } ]
+    const byTransit = {};
+    for (const t of Array.isArray(d.transit) ? d.transit : []) (byTransit[t.key] = byTransit[t.key] || []).push(t);
     // the same part on several BOM lines needs their total
     const lines = [], seen = {};
     for (const b of bom || []) {
@@ -899,7 +957,11 @@
       else if (!pos.length && pi && pi.open > 0) pos.push({ poNo: pi.openCount > 1 ? `${pi.openCount} open orders` : "open order", open: pOpen, eta: pi.nextEta, count: pi.openCount });
       pos.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : (a.eta || "9999") > (b.eta || "9999") ? 1 : 0);
       const onOrder = pos.reduce((s, o) => s + o.open, 0);
-      const r = Object.assign({}, l, { need, stock: factory, stockFound: !!sk, stockId: sk ? si.id || sk : "", stockUnit: si.unit || "", location: si.location || "",
+      const ships = [], seenT = new Set();
+      for (const k of l.keys) for (const t of byTransit[k] || []) if (!seenT.has(t)) { seenT.add(t); ships.push({ invoiceNo: t.invoiceNo, qty: conv(t.qty, t.unit || si.unit || ""), arrival: t.arrival, mode: t.mode }); }
+      ships.sort((a, b) => (a.arrival || "") < (b.arrival || "") ? -1 : 1);
+      const inTransit = ships.reduce((s, t) => s + t.qty, 0);
+      const r = Object.assign({}, l, { transit: ships, inTransit, transitUsed: [], need, stock: factory, stockFound: !!sk, stockId: sk ? si.id || sk : "", stockUnit: si.unit || "", location: si.location || "",
         unitMismatch: [...new Set(units)], openOrders: pos, otherOrders, prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
         pronesStock: pStock, onOrder, pos: [], used: [], readyDate: null, status: "unknown", shortBy: 0, etaUncertain: false });
       delete r.keys;
@@ -913,21 +975,26 @@
       // lengths for every drawing): only "in stock or not" is checked - the first source with any quantity covers it
       r.presenceOnly = r.unitMismatch.length > 0;
       const target = r.presenceOnly ? Number.MIN_VALUE : need;
-      // sources in order: factory stock (today), PRONES stock (today + transit), purchase orders (ETA + transit)
-      const sources = [{ kind: "stock", qty: factory, date: today }, { kind: "prones", qty: pStock, date: later(today, transit) }]
+      // sources in order: factory stock (today); then in-transit shipments (arrival) and PRONES stock (today + transit),
+      // earliest first (a shipment first on the same day: it is already on its way); then purchase orders (ETA + transit)
+      const mid = ships.map(t => ({ kind: "transit", qty: t.qty, date: t.arrival && today && t.arrival < today ? today : t.arrival, ship: t }))
+        .concat([{ kind: "prones", qty: pStock, date: later(today, transit) }])
+        .sort((a, b) => (a.date || "") < (b.date || "") ? -1 : (a.date || "") > (b.date || "") ? 1 : a.kind === "transit" ? -1 : 1);
+      const sources = [{ kind: "stock", qty: factory, date: today }].concat(mid)
         .concat(pos.map(o => ({ kind: "ordered", qty: o.open, date: o.eta ? later(o.eta < today ? today : o.eta, transit) : null, po: o })));
       let have = 0, noEta = false;
       for (const src of sources) {
         if (have >= target) break;
         if (!(src.qty > 0)) continue;
         have += src.qty; r.used.push(src.kind);
+        if (src.ship) r.transitUsed.push(src.ship);
         if (src.po) { r.pos.push(src.po); if (src.po.count > 1 && !r.presenceOnly) r.etaUncertain = true; }
         if (!src.date) { noEta = true; continue; }
         if (!r.readyDate || src.date > r.readyDate) r.readyDate = src.date;
       }
       if (have < target) {
         r.shortBy = r.presenceOnly ? 0 : Math.round((need - have) * 1000) / 1000;
-        if (prones && !pi && !sk) { r.status = "not-found"; r.readyDate = null; return r; }
+        if (prones && !pi && !sk && !ships.length) { r.status = "not-found"; r.readyDate = null; return r; }
         r.status = "short";
         // not ordered yet: the part's purchase LT (from the BOM), if known, gives an estimated date
         r.readyDate = r.leadTimeDays !== null && today ? later(addDays(today, r.leadTimeDays), transit) : null;
@@ -935,12 +1002,12 @@
         return r;
       }
       if (noEta) { r.status = "no-eta"; r.readyDate = null; return r; }
-      const last = r.used[r.used.length - 1];
+      const last = r.used.includes("ordered") ? "ordered" : r.used.includes("prones") ? "prones" : r.used.includes("transit") ? "transit" : r.used[r.used.length - 1];
       r.status = needBy && r.readyDate > needBy ? "late" : last;
       return r;
     });
     const unitIssues = out.filter(r => r.unitMismatch.length).length;
-    const counts = { stock: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unit: 0, unknown: 0, incomplete: 0, skipped: 0 };
+    const counts = { stock: 0, transit: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unit: 0, unknown: 0, incomplete: 0, skipped: 0 };
     out.forEach(r => counts[r.status]++);
     const dated = out.filter(r => !["unknown", "unit", "incomplete", "skipped"].includes(r.status));
     const undated = dated.some(r => !r.readyDate);
@@ -956,10 +1023,10 @@
     return {
       status: !out.length ? "no-bom" : !stock && !prones && !orders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown || counts.unit || counts.incomplete ? "check" : "ready",
       toOrder, blocked, unitIssues, transitDays: transit, uncertain: out.filter(r => r.etaUncertain).length,
-      hasStock: !!stock, hasProNES: !!prones, hasOrders: !!orders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
+      hasStock: !!stock, hasTransit: Array.isArray(d.transit), hasProNES: !!prones, hasOrders: !!orders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
     };
   }
 
   return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
-    MATERIAL_COLUMNS, partKey, unitFactor, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
+    MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
