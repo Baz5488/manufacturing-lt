@@ -499,7 +499,8 @@
 
     src.bom = (r.bom || []).filter(b => str(b.part_number) || str(b.description)).map(b => ({
       partNo: str(b.part_number), companyPn: str(b.company_pn), description: str(b.description) || str(b.specification),
-      category: str(b.category), qty: Number.isFinite(Number(b.quantity)) && str(b.quantity) !== "" ? Number(b.quantity) : null
+      category: str(b.category), qty: Number.isFinite(Number(b.quantity)) && str(b.quantity) !== "" ? Number(b.quantity) : null,
+      unit: str(b.unit), leadTimeDays: Number.isFinite(Number(b.lead_time_days)) && str(b.lead_time_days) !== "" ? Number(b.lead_time_days) : undefined
     }));
     src.notes = notes;
     return payload;
@@ -542,5 +543,197 @@
     return { title_block: tb, bom, notes };
   }
 
-  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays };
+  // ---------- Material readiness: BOM (Analyzer) vs factory stock and PRONES purchase orders ----------
+  // Column names are matched after lower-casing and removing spaces / punctuation; the first alias found wins.
+  const MATERIAL_COLUMNS = {
+    part: ["companypn", "companypartno", "companypartnumber", "itemcode", "itemno", "materialcode", "materialno", "kodebarang", "kodematerial",
+      "partno", "partnumber", "nopart", "partcode", "material", "item", "品番", "部品番号", "社内品番"],
+    stockQty: ["freestock", "availableqty", "available", "freeqty", "stockqty", "stock", "onhand", "onhandqty", "stok", "qtystok", "在庫数", "在庫", "qty", "quantity", "jumlah"],
+    openQty: ["openqty", "remainingqty", "remaining", "balanceqty", "balance", "outstandingqty", "outstanding", "backorder", "sisa", "残数", "未入荷数"],
+    orderQty: ["orderqty", "poqty", "orderedqty", "ordered", "qtyorder", "qtypo", "発注数", "qty", "quantity", "jumlah"],
+    receivedQty: ["receivedqty", "received", "receiptqty", "qtyreceived", "diterima", "入荷数", "入荷済"],
+    eta: ["eta", "etadate", "arrivaldate", "arrival", "deliverydate", "duedate", "promiseddate", "confirmeddate", "requestdate", "tanggaldatang", "tgldatang", "tanggalkirim", "納期", "入荷予定日", "date"],
+    poNo: ["prones", "pronesno", "pono", "ponumber", "po", "orderno", "ordernumber", "nopo", "注文番号", "発注番号"],
+    status: ["status", "postatus", "状態"]
+  };
+  const CLOSED_STATUS = /(closed|complete|completed|cancel|cancelled|canceled|received|done|selesai|batal|完了|取消)/i;
+  const colKey = v => str(v).toLowerCase().replace(/[\s_\-.\/#:()]+/g, "");
+  /** Part numbers are compared without case, spaces, hyphens, dots and slashes. */
+  function partKey(v) { return str(v).toUpperCase().replace(/[\s\-_.\/]+/g, ""); }
+
+  function findColumns(header, fields) {
+    const keys = header.map(colKey), cols = {}, used = new Set();
+    for (const f of fields) {
+      for (const a of MATERIAL_COLUMNS[f]) {
+        const i = keys.findIndex((k, j) => k === a && !used.has(j));
+        if (i >= 0) { cols[f] = i; used.add(i); break; }
+      }
+    }
+    // other part-number-like columns are indexed too (company PN and maker PN are often both present)
+    cols.otherParts = keys.map((k, j) => j).filter(j => j !== cols.part && !used.has(j) && MATERIAL_COLUMNS.part.includes(keys[j]));
+    return cols;
+  }
+  /** Header row = first of the first 15 rows with a part-number column and a needed quantity column. */
+  function tableHeader(rows, needAny) {
+    for (let i = 0; i < Math.min(15, rows.length); i++) {
+      const keys = (rows[i] || []).map(colKey);
+      if (keys.some(k => MATERIAL_COLUMNS.part.includes(k)) && needAny.some(f => keys.some(k => MATERIAL_COLUMNS[f].includes(k)))) return i;
+    }
+    return -1;
+  }
+  function numOf(v) {
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    const s = str(v).replace(/,/g, "");
+    return s !== "" && Number.isFinite(Number(s)) ? Number(s) : null;
+  }
+  /** Date cell -> "YYYY-MM-DD": ISO / "2026/12/05" / "05-12-2026" (day first) / "05 Dec 2026" / Excel serial number / Date. */
+  function dateOf(v) {
+    if (v instanceof Date && !isNaN(v)) return v.toISOString().slice(0, 10);
+    if (typeof v === "number" && v > 20000 && v < 80000) return utcToIso(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000);
+    const s = str(v);
+    let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+    if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+    m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/);
+    if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+    const t = Date.parse(s + " UTC");
+    return s && !isNaN(t) ? utcToIso(t) : null;
+  }
+  function partsOf(row, cols) {
+    return [cols.part].concat(cols.otherParts).filter(j => j !== undefined).map(j => partKey(row[j])).filter(Boolean);
+  }
+
+  /**
+   * Factory stock export (rows as arrays, header row auto-detected) -> { items: { PARTKEY: qty }, rows, columns }.
+   * Several rows of the same part (e.g. per location) are added up.
+   */
+  function parseStockTable(rows) {
+    const h = tableHeader(rows || [], ["stockQty"]);
+    if (h < 0) throw new Error("No part-number and stock-quantity columns found (e.g. \"Part No\" and \"Stock\" / \"Available\").");
+    const header = rows[h], cols = findColumns(header, ["part", "stockQty"]);
+    if (cols.stockQty === undefined) throw new Error("No stock quantity column found.");
+    const items = {};
+    let count = 0;
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      const q = numOf(row[cols.stockQty]), keys = partsOf(row, cols);
+      if (q === null || !keys.length) continue;
+      count++;
+      // indexed under every part-number column of the row (company PN and maker PN); a BOM line uses the first match
+      for (const k of new Set(keys)) items[k] = (items[k] || 0) + q;
+    }
+    return { items, rows: count, columns: { part: str(header[cols.part]), qty: str(header[cols.stockQty]) } };
+  }
+
+  /**
+   * PRONES purchase-order export -> { orders: [ { part, keys, poNo, open, eta } ], rows, columns }.
+   * Open qty = the open/remaining column, else ordered − received, else ordered. Closed / cancelled rows are skipped.
+   */
+  function parseOrdersTable(rows) {
+    const h = tableHeader(rows || [], ["openQty", "orderQty"]);
+    if (h < 0) throw new Error("No part-number and order-quantity columns found (e.g. \"Part No\" and \"Order Qty\" / \"Remaining\").");
+    const header = rows[h], cols = findColumns(header, ["part", "openQty", "receivedQty", "orderQty", "eta", "poNo", "status"]);
+    if (cols.openQty === undefined && cols.orderQty === undefined) throw new Error("No order / open quantity column found.");
+    const orders = [];
+    let skipped = 0;
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      const keys = partsOf(row, cols);
+      if (!keys.length) continue;
+      if (cols.status !== undefined && CLOSED_STATUS.test(str(row[cols.status]))) { skipped++; continue; }
+      let open = cols.openQty !== undefined ? numOf(row[cols.openQty]) : null;
+      if (open === null && cols.orderQty !== undefined) {
+        const ord = numOf(row[cols.orderQty]);
+        if (ord !== null) open = ord - (cols.receivedQty !== undefined ? numOf(row[cols.receivedQty]) || 0 : 0);
+      }
+      if (open === null || open <= 0) { skipped++; continue; }
+      orders.push({ part: keys[0], keys, poNo: cols.poNo !== undefined ? str(row[cols.poNo]) : "", open, eta: cols.eta !== undefined ? dateOf(row[cols.eta]) : null });
+    }
+    const name = f => cols[f] !== undefined ? str(header[cols[f]]) : "";
+    return { orders, rows: orders.length, skipped, columns: { part: name("part"), open: name("openQty") || (name("orderQty") + (name("receivedQty") ? " − " + name("receivedQty") : "")), eta: name("eta"), poNo: name("poNo"), status: name("status") } };
+  }
+
+  /**
+   * Check every BOM line against factory stock and open PRONES orders.
+   * bom:   [ { partNo, companyPn, description, category, qty (per harness), unit, leadTimeDays } ]
+   * data:  { stock: parseStockTable().items | null, orders: parseOrdersTable().orders | null }
+   * order: { qty (harnesses), needBy: "YYYY-MM-DD" (materials needed at the shop), today: "YYYY-MM-DD" }
+   * A line is ready on the date its stock plus the open orders (earliest ETA first) cover the need.
+   * status per line: "stock" | "ordered" (covered by POs on time) | "late" (a PO arrives after needBy)
+   *                  | "short" (stock + all POs not enough) | "no-eta" (needed PO has no ETA) | "unknown" (no BOM qty)
+   * Summary: readyDate = latest line ready date (null when a line has no date; latestKnown = latest of the dated lines),
+   * delayDays = (readyDate or latestKnown) − needBy, ≥ 0. Overall status: "ready" | "check" | "action" | "late" | "blocked"
+   * | "no-data" (no stock / PRONES loaded) | "no-bom".
+   */
+  function checkMaterials(bom, data, order) {
+    const d = data || {}, stock = d.stock || null, orders = Array.isArray(d.orders) ? d.orders : null;
+    const qty = Math.max(1, Number(order && order.qty) || 1), needBy = order && order.needBy, today = (order && order.today) || null;
+    const byPart = {};
+    for (const o of orders || []) for (const k of o.keys || [o.part]) (byPart[k] = byPart[k] || []).push(o);
+    // the same part on several BOM lines needs their total
+    const lines = [], seen = {};
+    for (const b of bom || []) {
+      const keys = [partKey(b.companyPn), partKey(b.partNo)].filter(Boolean);
+      if (!keys.length) continue;
+      const per = numOf(b.qty);
+      const id = keys[0];
+      if (seen[id]) { const l = seen[id]; l.perUnit = l.perUnit === null || per === null ? null : l.perUnit + per; l.bomLines++; continue; }
+      const l = { partNo: str(b.partNo), companyPn: str(b.companyPn), description: str(b.description), category: str(b.category), unit: str(b.unit),
+        leadTimeDays: numOf(b.leadTimeDays), keys, perUnit: per, bomLines: 1 };
+      seen[id] = l; lines.push(l);
+    }
+    const hasStock = !!stock, hasOrders = !!orders;
+    const out = lines.map(l => {
+      const need = l.perUnit === null ? null : Math.round(l.perUnit * qty * 1000) / 1000;
+      const sk = hasStock ? l.keys.find(k => k in stock) : null;
+      const inStock = sk ? Number(stock[sk]) || 0 : 0;
+      const pos = [];
+      const seenPo = new Set();
+      for (const k of l.keys) for (const o of byPart[k] || []) if (!seenPo.has(o)) { seenPo.add(o); pos.push(o); }
+      pos.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : (a.eta || "9999") > (b.eta || "9999") ? 1 : 0);
+      const onOrder = pos.reduce((s, o) => s + o.open, 0);
+      const r = Object.assign({}, l, { need, stock: inStock, stockFound: !!sk, onOrder, pos: [], readyDate: null, status: "unknown", shortBy: 0 });
+      delete r.keys;
+      if (need === null) return r;
+      if (inStock >= need) { r.status = "stock"; r.readyDate = today; return r; }
+      let have = inStock;
+      for (const o of pos) {
+        if (have >= need) break;
+        have += o.open; r.pos.push({ poNo: o.poNo, open: o.open, eta: o.eta });
+        if (!o.eta) { r.status = "no-eta"; break; }
+        r.readyDate = o.eta;
+      }
+      if (r.status === "no-eta") { r.readyDate = null; return r; }
+      if (have < need) {
+        r.status = "short"; r.shortBy = Math.round((need - have) * 1000) / 1000;
+        // not ordered yet: the part's purchase LT (from the BOM), if known, gives an estimated date
+        r.readyDate = r.leadTimeDays !== null && today ? addDays(today, r.leadTimeDays) : null;
+        r.estimated = r.readyDate !== null;
+        return r;
+      }
+      if (today && r.readyDate < today) r.readyDate = today; // overdue PO: counted as arriving today at the earliest
+      r.status = needBy && r.readyDate > needBy ? "late" : "ordered";
+      return r;
+    });
+    const counts = { stock: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, unknown: 0 };
+    out.forEach(r => counts[r.status]++);
+    const dated = out.filter(r => r.status !== "unknown");
+    const undated = dated.some(r => !r.readyDate);
+    const readyDate = !dated.length || undated ? null : dated.reduce((m, r) => (r.readyDate > m ? r.readyDate : m), today || dated[0].readyDate);
+    // with undated lines the date is only a lower bound: latestKnown / delayDays say "at least"
+    const latestKnown = dated.filter(r => r.readyDate).reduce((m, r) => (!m || r.readyDate > m ? r.readyDate : m), null);
+    const ref = readyDate || latestKnown;
+    const delayDays = ref && needBy && ref > needBy ? Math.round((isoToUTC(ref) - isoToUTC(needBy)) / 86400000) : 0;
+    const toOrder = out.filter(r => r.status === "short" && r.estimated).length;
+    const blocked = counts.short - toOrder + counts["no-eta"];
+    // blocked: a line has no ready date (short without a purchase LT, or a PO without ETA); late: ready after needBy;
+    // action: parts still to be ordered but in time; check: lines without a BOM quantity
+    return {
+      status: !out.length ? "no-bom" : !hasStock && !hasOrders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown ? "check" : "ready",
+      toOrder,
+      hasStock, hasOrders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
+    };
+  }
+
+  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
+    MATERIAL_COLUMNS, partKey, parseStockTable, parseOrdersTable, checkMaterials };
 });

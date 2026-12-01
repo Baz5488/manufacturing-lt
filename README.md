@@ -218,3 +218,32 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 
 ## V3.17 update — past lead time: say when the Tracker does not send it
 - When the Tracker link works but the Tracker does not send past lead times yet (its `Code.gs` is older than V3.16), the 📊 box now says so instead of staying hidden.
+
+## V3.18 update — Material readiness (BOM vs factory stock and PRONES)
+- After a calculation, a **📦 Material readiness** box checks every BOM part from the Analyzer against factory stock and open PRONES purchase orders.
+  - Need = BOM qty per harness × manufacturing qty. The same part on several BOM lines is added up.
+  - Factory stock covers the need first, then the open PRONES orders, earliest ETA first.
+  - Materials are **needed at the shop by** start date + drawing breakdown days, because cutting starts after the breakdown. A repeat order needs them on the start date. In backward planning the latest start date is used.
+  - Status per part:
+    - **In stock**
+    - **On order — in time**
+    - **On order — late** (the ETA is after the needed date)
+    - **On order — no ETA**
+    - **Not enough — order** (stock + open orders are short). If the BOM line has a purchase LT (`leadTimeDays`), the Planner estimates the arrival as today + LT.
+    - **No BOM qty**
+- When the last part arrives after the needed date, the **ETD moves by the same number of days** (*ETD with materials*):
+  - The capacity check starts from that material-ready ETD.
+  - A Rocket search starts that many days later.
+  - A backward plan warns that the required ETD cannot be met and shows the earliest ETD with materials.
+- **Export material list (CSV)** lists every part with need, stock, PRONES orders, ready date and shortage, for purchasing.
+- **Master Data → Material Readiness**: load the factory stock and PRONES exports (.xlsx, .xls or .csv). The Planner finds the header row and columns by their names:
+  - part: Company PN / Item Code / Part No / Kode Barang / 品番
+  - stock: Free Stock / Available / Stock / Qty
+  - open quantity: Open / Remaining qty, else Order Qty − Received Qty
+  - ETA / Delivery Date, PO No and Status. Closed, received and cancelled orders are skipped.
+
+  Part numbers are compared without case, spaces, hyphens, dots or slashes. The files are saved in this browser only; load them again when they change. The box shows how old they are.
+- Stock is the whole factory stock: parts already reserved for other orders are not subtracted.
+- History and CSV export get a **Materials** column (Ready / Late Nd / Order N part(s) / Blocked …).
+- Analyzer results now pass each BOM line's `unit` (and `lead_time_days` when present) to the Planner.
+- Core: `LTCore.parseStockTable(rows)`, `LTCore.parseOrdersTable(rows)`, `LTCore.checkMaterials(bom, { stock, orders }, { qty, needBy, today })`.

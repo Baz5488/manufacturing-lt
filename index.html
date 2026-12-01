@@ -44,6 +44,7 @@ label{font-weight:700;font-size:13px;display:block;margin-bottom:7px}.field{marg
 button.small{padding:6px 10px;font-size:12px;flex:0 0 auto}
 a.exchange-btn{display:inline-block;background:#b91c1c;color:#fff;text-decoration:none;font-weight:800;border-radius:9px;padding:9px 14px}a.exchange-btn:hover{background:#991b1b}
 .cap{margin-top:12px;border:1px solid var(--line);border-radius:11px;padding:12px}.cap h3{margin:0 0 8px;font-size:14px}.cap .etd2{font-size:20px;font-weight:800}.cap table{margin-top:8px}.cap td,.cap th{padding:6px 8px}.cap .pick{background:var(--greenbg)}.cap .no{color:var(--red);font-weight:700}.cap .yes{color:var(--green);font-weight:700}
+.mat-st{font-weight:700;white-space:nowrap}.mat-st.ok{color:var(--green)}.mat-st.warn{color:var(--amber)}.mat-st.bad{color:var(--red)}.cap details summary{cursor:pointer;color:var(--muted);margin-top:6px}
 .auto-badge{display:inline-block;margin-left:4px;padding:1px 7px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:700;vertical-align:middle}
 .auto-badge.edited{background:var(--amberbg);color:var(--amber)}
 code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{background:#f8fafc;border:1px solid var(--line);border-radius:9px;padding:10px;overflow:auto;font-size:12px}
@@ -101,6 +102,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <tr><th>Total Manufacturing LT</th><th class="right" id="sumLT">—</th></tr>
 </table>
 <div id="dateBox" class="notice good" style="display:none;text-align:center"><div id="etdLabel">Estimated ETD</div><strong id="etd" style="font-size:22px"></strong></div>
+<div id="materialBox"></div>
 <div id="pastBox"></div>
 <div id="capacityBox"></div>
 <div id="bookingNotice"></div>
@@ -159,6 +161,14 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div id="bookingKeyStatus"></div>
 </div>
 <div class="card" style="margin-top:14px">
+<h2>Material Readiness (PRONES &amp; factory stock)</h2>
+<p class="muted">Load the latest exports as <b>.xlsx</b> or <b>.csv</b>. After a calculation with a BOM from the Analyzer, the Planner checks every BOM part: <b>factory stock</b> first, then the open <b>PRONES</b> purchase orders (earliest ETA first). Columns are found by their header names — part number (Company PN / Item Code / Part No), stock (Free Stock / Available / Stock / Qty), PRONES order (Open / Remaining qty, or Order Qty − Received Qty, ETA / Delivery Date, PO No, Status). Closed / cancelled orders are skipped. Saved in this browser only — reload the files when they change.</p>
+<div class="form-row">
+<div><label>Factory stock</label><div class="actions"><button class="secondary" id="loadStockBtn">Load stock file</button><button class="secondary" id="clearStock">Remove</button><input id="loadStock" type="file" accept=".xlsx,.xls,.csv" style="display:none"></div><div id="stockStatus" class="muted"></div></div>
+<div><label>PRONES purchase orders</label><div class="actions"><button class="secondary" id="loadOrdersBtn">Load PRONES file</button><button class="secondary" id="clearOrders">Remove</button><input id="loadOrders" type="file" accept=".xlsx,.xls,.csv" style="display:none"></div><div id="ordersStatus" class="muted"></div></div>
+</div>
+</div>
+<div class="card" style="margin-top:14px">
 <h2>Master Data Backup</h2>
 <div class="actions"><button class="secondary" id="exportMaster">Export JSON</button><button class="secondary" id="importMasterBtn">Import JSON</button><input id="importMaster" type="file" accept=".json" style="display:none"></div>
 <div class="actions"><button class="secondary" id="setDefaultMaster">Set Current Data as Default</button><button class="danger" id="resetMaster">Reset Master Data to Default</button><button class="secondary" id="clearDefaultMaster">Restore Factory Default</button></div>
@@ -196,15 +206,15 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 }</pre>
 <p><b>2. Link</b> — e.g. <code>index.html?wireCount=180&amp;branchCount=25&amp;customer=KOBELCO&amp;qty=20&amp;specials=Marker,Braiding&amp;drawingNo=WH-12345</code>. Optional <code>cctSource</code> / <code>branchSource</code> explain how the counts were made and are shown with the loaded values.</p>
 <p><b>3. Shared formula</b> — <code>lt-core.js</code> exposes <code>LTCore.parseInput(payload, master)</code> and <code>LTCore.calcLeadTime(inputs, master)</code> for use in another app.</p>
-<p class="muted">BOM part lead times are shown but not added to the LT yet; the rule for combining material and manufacturing LT is still to be decided.</p>
+<p><b>4. Material readiness</b> — with a BOM loaded from the Analyzer and the factory stock / PRONES exports loaded in Master Data, each BOM part is checked: need = BOM qty × manufacturing qty, covered by stock, then by open PRONES orders (earliest ETA first). Materials are needed by the start date + drawing breakdown days (the shop starts cutting after the breakdown). If the last part arrives later, the ETD moves by the same number of days and the capacity check starts from that <b>material-ready ETD</b>.</p>
 <h2>Deployment</h2>
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.17 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.18 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.17"></script>
+<script src="lt-core.js?v=3.18"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -252,7 +262,8 @@ function init(){
  $("resetMaster").onclick=()=>{if(confirm(userDefault()?"Reset all master data to your saved default?":"Reset all master data to factory default?")){master=getDefault();saveMaster();renderAll()}};
  $("setDefaultMaster").onclick=()=>{if(confirm("Save the current master data as the default? Reset will restore this data from now on.")){localStorage.setItem(DEFKEY,JSON.stringify({saved:new Date().toISOString(),master}));renderDefaultStatus();alert("Current master data saved as default.")}};
  $("clearDefaultMaster").onclick=()=>{if(confirm("Remove the saved custom default and reset master data to the factory default?")){localStorage.removeItem(DEFKEY);master=clone(DEFAULT);saveMaster();renderAll();renderDefaultStatus()}};
- renderAll(); renderHistory(); renderDefaultStatus();
+ for(const kind of ["Stock","Orders"]){$("load"+kind+"Btn").onclick=()=>$("load"+kind).click();$("load"+kind).onchange=e=>loadMaterialFile(e,kind.toLowerCase());$("clear"+kind).onclick=()=>{try{localStorage.removeItem(MATKEY[kind.toLowerCase()])}catch(e){}renderMaterialData()}}
+ renderAll(); renderHistory(); renderDefaultStatus(); renderMaterialData();
  prefillFromURL();
 }
 function showTab(id){document.querySelectorAll(".panel").forEach(x=>x.classList.remove("active"));$(id).classList.add("active");document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("active",x.dataset.tab===id))}
@@ -283,7 +294,7 @@ function readInputs(){
   specials:[...document.querySelectorAll("#specials input:checked")].map(x=>master.specials[Number(x.dataset.i)][0]),repeat:$("repeatOrder").checked};
 }
 function calculate(){
- $("inputNotice").innerHTML="";$("resultNotice").innerHTML="";$("bookingNotice").innerHTML="";$('dateBox').style.display="none";$("capacityBox").innerHTML="";$("pastBox").innerHTML="";capacityRun++;
+ $("inputNotice").innerHTML="";$("resultNotice").innerHTML="";$("bookingNotice").innerHTML="";$('dateBox').style.display="none";$("capacityBox").innerHTML="";$("pastBox").innerHTML="";$("materialBox").innerHTML="";capacityRun++;
  const backward=$("planMode").value==="backward",today=localISODate(new Date()),inputs=readInputs();
  const booking=bookingIntent();
  if(booking&&booking.error)return notice("inputNotice",booking.error,"bad");
@@ -324,9 +335,10 @@ function calculate(){
  }
  $("dateBox").style.display="block";
  notice("resultNotice",`✓ ${esc(r.customer)}: customer L${r.customerLevel}, branch ${r.branch} → L${r.branchLevel}, applied Level ${d.level} (${esc(d.name)}), Qty ${r.qty}, factor ${Number(qf.factor).toFixed(2)}×${r.repeat?", repeat order (no drawing breakdown)":""}. Calculation completed.`,"good");
+ checkMaterialReadiness(r);
  checkCapacity(r);
  const src=sourceSummary();
- const h=history();h.unshift({date:new Date().toISOString(),start:r.startDate,cct:r.cct,branch:r.branch,branchLevel:r.branchLevel,qty:r.qty,qtyFactor:Number(qf.factor),customer:r.customer,difficulty:`L${d.level} ${d.name}`,special:(r.specials.join(", ")||"None")+(r.repeat?" · Repeat order":""),preQtyLT:r.preQtyLT,lt:total,etd:r.etd,plan:backward?"backward":"forward",wpType:$("wpType").value,drawingNo:src.drawingNo,inputSource:src.text});saveHistory(h.slice(0,200));renderHistory();
+ const h=history();h.unshift({mat:r.material?r.material.note:"",date:new Date().toISOString(),start:r.startDate,cct:r.cct,branch:r.branch,branchLevel:r.branchLevel,qty:r.qty,qtyFactor:Number(qf.factor),customer:r.customer,difficulty:`L${d.level} ${d.name}`,special:(r.specials.join(", ")||"None")+(r.repeat?" · Repeat order":""),preQtyLT:r.preQtyLT,lt:total,etd:r.etd,plan:backward?"backward":"forward",wpType:$("wpType").value,drawingNo:src.drawingNo,inputSource:src.text});saveHistory(h.slice(0,200));renderHistory();
 }
 
 // ---- Production capacity (PROTO CONTROL Tracker feed, schema assy-finder/capacity@1 — id kept for compatibility) ----
@@ -393,15 +405,16 @@ function checkCapacity(r){
   renderPastLeadTime(r,feed,wp);
   if(r.backward)return backwardCapacity(r,feed,need,wp);
   if(r.rocket)return rocketCapacity(r,feed,need,wp);
-  const p=LTCore.planCapacity(feed,{load:need,wpType:wp,earliest:r.etd});
+  const matEtd=r.material&&r.material.etd&&r.material.etd>r.etd?r.material.etd:null;
+  const p=LTCore.planCapacity(feed,{load:need,wpType:wp,earliest:matEtd||r.etd});
   const typeLabel=wpLabel(wp);
   let head,note="";
   if(p.status==="no-capacity"){head=`<div class="no">No past capacity for ${esc(typeLabel)}.</div>`;note="No capacity data for this WP type";}
   else if(p.status==="too-big"){head=`<div class="no">This order (${fmtNum(need)} CCT) is bigger than one week's capacity (${fmtNum(p.capacity)} CCT/week for ${esc(typeLabel)}). It needs about ${p.weeksNeeded} weeks — split it over several ETDs or plan it separately.</div>`;note=`Too big: ~${p.weeksNeeded} weeks`;}
   else if(p.status==="full"){head=`<div class="no">No ETD in the next 26 weeks has ${fmtNum(need)} CCT free.</div>`;note="No free ETD in 26 weeks";}
   else{
-   const later=Math.round((Date.parse(p.suggested.etd)-Date.parse(r.etd))/86400000);
-   head=`<div>Capacity-based ETD</div><div class="etd2">${formatDate(new Date(p.suggested.etd+"T00:00:00"))}</div><div class="muted">${later<=3?"Fits in the first ETD after the formula ETD.":`${later} days after the formula ETD — earlier ETDs are full.`}</div>`;
+   const later=Math.round((Date.parse(p.suggested.etd)-Date.parse(matEtd||r.etd))/86400000),after=matEtd?"material-ready ETD":"formula ETD";
+   head=`<div>Capacity-based ETD${matEtd?" <span class=\"muted\">(after materials are ready)</span>":""}</div><div class="etd2">${formatDate(new Date(p.suggested.etd+"T00:00:00"))}</div><div class="muted">${later<=3?`Fits in the first ETD after the ${after}.`:`${later} days after the ${after} — earlier ETDs are full.`}</div>`;
   }
   const rows=p.candidates.map(c=>`<tr class="${p.suggested&&c.etd===p.suggested.etd?"pick":""}"><td>${formatDate(new Date(c.etd+"T00:00:00"))}</td><td class="right">${bookedCell(c)}</td><td class="right">${fmtNum(c.free)}</td><td class="${c.fits?"yes":"no"}">${c.fits?"✓ fits":"✕ full"}</td></tr>`).join("");
   box.innerHTML=`<div class="cap"><h3>Production capacity · ${esc(typeLabel)}</h3>${head}
@@ -456,7 +469,8 @@ function backwardCapacity(r,feed,need,wp){
 
 // Rocket: the formula ETD is the must-achieve date; suggest the earliest ETD with free capacity before it.
 function rocketCapacity(r,feed,need,wp){
- const box=$("capacityBox"),p=LTCore.planRocket(feed,{load:need,wpType:wp,floor:r.rocket.floor,deadline:r.rocket.deadline});
+ const matDelay=r.material?r.material.delayDays:0,floor=matDelay?LTCore.addDays(r.rocket.floor,matDelay):r.rocket.floor;
+ const box=$("capacityBox"),p=LTCore.planRocket(feed,{load:need,wpType:wp,floor,deadline:r.rocket.deadline});
  const typeLabel=wpLabel(wp),fd=d=>formatDate(new Date(d+"T00:00:00"));
  let head,note,capEtd="";
  if(p.status==="no-capacity"){head=`<div class="no">No past capacity for ${esc(typeLabel)} — keep the Rocket ETD ${fd(p.deadline)} and check the load by hand.</div>`;note="Rocket: no capacity data";}
@@ -466,7 +480,7 @@ function rocketCapacity(r,feed,need,wp){
  else{head=`<div>Rocket ETD — earliest with free capacity</div><div class="etd2">${fd(p.suggested.etd)}</div><div class="muted">${p.daysEarlier>0?`${p.daysEarlier} days before the standard Rocket ETD (${fd(p.deadline)}).`:`On the standard Rocket ETD; earlier weeks are full.`}</div>`;note=p.daysEarlier>0?`Rocket: ${p.daysEarlier} days early`:"Rocket: on standard ETD";capEtd=p.suggested.etd;}
  const rows=p.candidates.map(c=>`<tr class="${p.suggested&&c.etd===p.suggested.etd?"pick":""}"><td>${fd(c.etd)}${c.etd===p.deadline?" <span class=\"muted\">(Rocket ETD)</span>":""}</td><td class="right">${bookedCell(c)}</td><td class="right">${fmtNum(c.free)}</td><td class="${c.fits?"yes":"no"}">${c.fits?"✓ fits":"✕ full"}</td></tr>`).join("");
  box.innerHTML=`<div class="cap"><h3>🚀 Rocket · production capacity · ${esc(typeLabel)}</h3>${head}
-  <p class="muted">Searched from ${fd(p.floor)} (start + ${r.repeat?"no drawing breakdown (repeat order)":`drawing breakdown ${r.drawingDays} days`} + 1 production week) to the Rocket ETD. This order needs <b>${fmtNum(need)} CCT</b> (CCT ${r.cct} × Qty ${r.qty}). Capacity ${fmtNum(p.capacity)} CCT/week (${esc(p.stat)} of ${feed.activeWeeks} week(s) of FG data).</p>
+  <p class="muted">Searched from ${fd(p.floor)} (start + ${r.repeat?"no drawing breakdown (repeat order)":`drawing breakdown ${r.drawingDays} days`} + 1 production week${matDelay?` + ${matDelay} day(s) waiting for materials`:""}) to the Rocket ETD. This order needs <b>${fmtNum(need)} CCT</b> (CCT ${r.cct} × Qty ${r.qty}). Capacity ${fmtNum(p.capacity)} CCT/week (${esc(p.stat)} of ${feed.activeWeeks} week(s) of FG data).</p>
   ${rows?`<table><thead><tr><th>ETD</th><th class="right">Booked CCT</th><th class="right">Free CCT</th><th></th></tr></thead><tbody>${rows}</tbody></table>${carryNote(p)}`:""}</div>`;
  const h=history();if(h[0]&&h[0].etd===r.etd&&h[0].cct===r.cct){h[0].capEtd=capEtd;h[0].capNote=note;saveHistory(h);renderHistory()}
  recordBooking(r,capEtd,note);
@@ -561,6 +575,85 @@ function recordBooking(r,capEtd,note){
   })
   .catch(e=>{if(run===capacityRun)notice("bookingNotice","✕ Not recorded in the Tracker: "+esc(e.message),"bad")});
 }
+
+// ---- Material readiness: BOM (Analyzer) vs factory stock and PRONES purchase orders ----
+const MATKEY={stock:"manufacturing_lt_v2_material_stock",orders:"manufacturing_lt_v2_material_prones"};
+function materialData(kind){try{return JSON.parse(localStorage.getItem(MATKEY[kind]))}catch(e){return null}}
+function loadMaterialFile(e,kind){
+ const f=e.target.files[0];if(!f)return;
+ const st=kind+"Status",rd=new FileReader();
+ $(st).innerHTML="Reading…";
+ rd.onload=()=>loadXlsxLib().then(()=>{
+  const wb=XLSX.read(rd.result,{type:"array",cellDates:true});
+  let parsed=null,errors=[];
+  // the first sheet with recognisable columns
+  for(const n of wb.SheetNames){try{const rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:"",raw:true});parsed=kind==="stock"?LTCore.parseStockTable(rows):LTCore.parseOrdersTable(rows);parsed.sheet=n;break}catch(err){errors.push(err.message)}}
+  if(!parsed)throw new Error(errors[0]||"Empty file.");
+  parsed.file=f.name;parsed.loaded=new Date().toISOString();
+  try{localStorage.setItem(MATKEY[kind],JSON.stringify(parsed))}catch(err){throw new Error("The file is too big to keep in this browser.")}
+  renderMaterialData();
+ }).catch(err=>{$(st).innerHTML=`<span style="color:var(--red)">✕ ${esc(err.message||err)}</span>`}).finally(()=>e.target.value="");
+ rd.readAsArrayBuffer(f);
+}
+function materialAge(d){const days=Math.floor((Date.now()-Date.parse(d.loaded))/86400000);return days<=0?"today":days===1?"yesterday":`${days} days ago`}
+function renderMaterialData(){
+ const s=materialData("stock"),o=materialData("orders");
+ $("stockStatus").innerHTML=s?`✓ <b>${esc(s.file)}</b> (sheet ${esc(s.sheet)}) — ${fmtNum(s.rows)} row(s), loaded ${materialAge(s)}.<br>Columns: part <code>${esc(s.columns.part)}</code>, stock <code>${esc(s.columns.qty)}</code>`:"Not loaded.";
+ $("ordersStatus").innerHTML=o?`✓ <b>${esc(o.file)}</b> (sheet ${esc(o.sheet)}) — ${fmtNum(o.rows)} open order line(s)${o.skipped?`, ${fmtNum(o.skipped)} closed / received skipped`:""}, loaded ${materialAge(o)}.<br>Columns: part <code>${esc(o.columns.part)}</code>, open qty <code>${esc(o.columns.open)}</code>${o.columns.eta?`, ETA <code>${esc(o.columns.eta)}</code>`:' — <span style="color:var(--red)">no ETA column found</span>'}${o.columns.poNo?`, PO <code>${esc(o.columns.poNo)}</code>`:""}`:"Not loaded.";
+}
+const MAT_STATUS={stock:["In stock","ok"],ordered:["On order — in time","ok"],late:["On order — late","bad"],short:["Not enough — order","bad"],"no-eta":["On order — no ETA","bad"],unknown:["No BOM qty","warn"]};
+const MAT_ORDER=["no-eta","short","late","unknown","ordered","stock"];
+function checkMaterialReadiness(r){
+ const box=$("materialBox"),fd=d=>formatDate(new Date(d+"T00:00:00")),today=localISODate(new Date());
+ const bom=importSource&&importSource.bom||[];
+ if(!bom.length){box.innerHTML='<div class="cap muted">📦 Material readiness: load the BOM Analyzer result (result.json / _BOM.xlsx) to check the materials against factory stock and PRONES.</div>';return}
+ const s=materialData("stock"),o=materialData("orders");
+ // materials are needed at the shop when production starts after the drawing breakdown
+ const start=r.backward?(r.backward.latestStart<today?today:r.backward.latestStart):r.startDate;
+ const needBy=LTCore.addDays(start<today?today:start,r.drawingDays);
+ const m=LTCore.checkMaterials(bom,{stock:s&&s.items,orders:o&&o.orders},{qty:r.qty,needBy,today});
+ if(m.status==="no-data"){box.innerHTML=`<div class="cap muted">📦 Material readiness: ${bom.length} BOM line(s) to check — load the factory stock and PRONES files in Master Data → Material Readiness.</div>`;return}
+ const c=m.counts,ref=m.readyDate||m.latestKnown;
+ const etd=m.delayDays?LTCore.addDays(r.etd,m.delayDays):r.etd;
+ r.material={status:m.status,delayDays:m.delayDays,etd:m.delayDays&&!r.backward?etd:null,
+  note:m.status==="ready"?"Ready":m.status==="blocked"?`Blocked: ${c.short-m.toOrder+c["no-eta"]} part(s)`:m.status==="late"?`Late ${m.delayDays}d`:m.status==="action"?`Order ${m.toOrder} part(s)`:`Check ${c.unknown} part(s)`};
+ let head;
+ if(m.status==="ready")head=`<div class="yes">✓ All ${m.lines.length} part(s) are in stock or arrive by ${fd(needBy)}.</div>`;
+ else if(m.status==="check")head=`<div class="warn" style="color:var(--amber);font-weight:700">⚠️ ${c.unknown} part(s) have no quantity in the BOM — check them by hand. The others are ready by ${fd(needBy)}.</div>`;
+ else if(m.status==="action")head=`<div style="color:var(--amber);font-weight:700">⚠️ ${m.toOrder} part(s) are not in stock or on order — order them now. With their purchase LT they still arrive by ${fd(needBy)}.</div>`;
+ else{
+  const why=[c["no-eta"]?`${c["no-eta"]} on order without an ETA`:"",c.short-m.toOrder?`${c.short-m.toOrder} not enough and not ordered (no purchase LT known)`:"",c.late?`${c.late} arriving after ${fd(needBy)}`:"",m.toOrder?`${m.toOrder} still to order`:""].filter(Boolean).join(", ");
+  head=`<div class="no">${m.status==="blocked"?"✕ Materials not secured":"⚠️ Materials arrive late"}: ${why}.</div>`+
+   (ref&&m.delayDays?`<div style="margin-top:8px">Material-ready date${m.readyDate?"":" (at least)"}</div><div class="etd2">${fd(ref)}</div><div class="no">${m.readyDate?"":"at least "}${m.delayDays} day(s) after materials are needed (${fd(needBy)}).</div>`+
+    (r.backward?`<div class="no">The required ETD ${fd(r.backward.required)} cannot be met with these materials — earliest ETD with materials ${m.readyDate?"":"at least "}${fd(LTCore.addDays(r.backward.required,m.delayDays))}. Expedite the late parts or agree a new ETD.</div>`
+     :r.rocket?`<div class="no">🚀 The Rocket search starts ${m.delayDays} day(s) later.${LTCore.addDays(r.rocket.floor,m.delayDays)>r.rocket.deadline?" The Rocket ETD cannot be met unless the late parts are expedited.":""}</div>`
+     :`<div>ETD with materials${m.readyDate?"":" (at least)"}: <b>${fd(etd)}</b> <span class="muted">(formula ETD ${fd(r.etd)} + ${m.delayDays} days)</span></div>`):"");
+ }
+ const lines=m.lines.slice().sort((a,b)=>MAT_ORDER.indexOf(a.status)-MAT_ORDER.indexOf(b.status));
+ const row=l=>{const [t,cls]=MAT_STATUS[l.status];const u=l.unit?" "+esc(l.unit):"";
+  const pos=l.pos.map(p=>`${esc(p.poNo||"PO")}: ${fmtQty(p.open)}${p.eta?" · "+fd(p.eta):" · no ETA"}`).join("<br>");
+  return `<tr><td><b>${esc(l.companyPn||l.partNo)}</b>${l.companyPn&&l.partNo&&l.partNo!==l.companyPn?`<div class="muted">${esc(l.partNo)}</div>`:""}<div class="muted">${esc(l.description)}</div></td>
+   <td class="right">${l.need===null?"—":fmtQty(l.need)+u}${l.need!==null?`<div class="muted">${fmtQty(l.perUnit)} × ${r.qty}</div>`:""}</td>
+   <td class="right">${l.stockFound?fmtQty(l.stock):m.hasStock?'<span class="muted">0</span>':"—"}</td>
+   <td>${pos||(l.onOrder?fmtQty(l.onOrder):'<span class="muted">—</span>')}</td>
+   <td>${l.readyDate?fd(l.readyDate)+(l.estimated?`<div class="muted">est. ${l.leadTimeDays}d purchase LT</div>`:""):"—"}</td>
+   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}</td></tr>`};
+ const bad=lines.filter(l=>l.status!=="stock"&&l.status!=="ordered"),good=lines.filter(l=>l.status==="stock"||l.status==="ordered");
+ const thead='<thead><tr><th>Part</th><th class="right">Need</th><th class="right">Stock</th><th>PRONES</th><th>Ready</th><th></th></tr></thead>';
+ const data=[s?`stock: ${esc(s.file)} (${materialAge(s)})`:'<span style="color:var(--red)">no stock file</span>',o?`PRONES: ${esc(o.file)} (${materialAge(o)})`:'<span style="color:var(--red)">no PRONES file</span>'].join(" · ");
+ box.innerHTML=`<div class="cap"><h3>📦 Material readiness · ${m.lines.length} part(s) × Qty ${r.qty}</h3>${head}
+  <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Stock is the whole factory stock — parts reserved for other orders are not subtracted. Data: ${data}.</p>
+  ${bad.length?`<div style="overflow:auto"><table>${thead}<tbody>${bad.map(row).join("")}</tbody></table></div>`:""}
+  ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${c.stock} in stock, ${c.ordered} on order in time)</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
+  <p style="margin:8px 0 0"><button class="secondary small" id="matExport">Export material list (CSV)</button></p></div>`;
+ $("matExport").onclick=()=>{
+  const rows=[["Status","Company PN","Part No","Description","Unit","Per harness","Qty","Need","Stock","On order (PRONES)","PO / ETA","Ready","Short","Needed by"],
+   ...lines.map(l=>[MAT_STATUS[l.status][0],l.companyPn,l.partNo,l.description,l.unit,l.perUnit??"",r.qty,l.need??"",l.stock,l.onOrder,l.pos.map(p=>`${p.poNo} ${p.open} ${p.eta||"no ETA"}`).join("; "),l.readyDate||"",l.shortBy||"",needBy])];
+  const name=(importSource.drawingNo||"order").replace(/[^\w.-]+/g,"_");
+  download(`materials_${name}.csv`,rows.map(x=>x.map(v=>`"${String(v).replaceAll('"','""')}"`).join(",")).join("\n"),"text/csv");
+ };
+}
+function fmtQty(n){n=Number(n);return Number.isFinite(n)?n.toLocaleString("en-US",{maximumFractionDigits:3}):"—"}
 
 // ---- Prefill from an upstream tool (URL parameters or input JSON) ----
 const FIELD_IDS={wireCount:"cct",branchCount:"branch",qty:"qty",customer:"customer",startDate:"startDate"};
@@ -658,7 +751,7 @@ function sourceSummary(){
 }
 function renderHistory(){
  const h=history();if(!h.length){$("historyTable").innerHTML='<div class="empty">No calculations saved yet.</div>';return}
- $("historyTable").innerHTML=`<div style="overflow:auto"><table><thead><tr><th>Calculated</th><th>Drawing</th><th>Start</th><th>CCT</th><th>Branch</th><th>Qty</th><th>Customer</th><th>Difficulty</th><th>Special</th><th>Factor</th><th>LT</th><th>ETD</th><th>Capacity ETD</th></tr></thead><tbody>${h.map(x=>`<tr><td>${formatDate(new Date(x.date))}</td><td>${esc(x.drawingNo||"—")}<div class="muted">${esc(x.inputSource||"Manual")}</div></td><td>${x.start}</td><td>${x.cct}</td><td>${x.branch??"—"}${x.branchLevel?` (L${x.branchLevel})`:""}</td><td>${x.qty??1}</td><td>${esc(x.customer)}</td><td>${esc(x.difficulty)}</td><td>${esc(x.special)}</td><td>${x.qtyFactor?Number(x.qtyFactor).toFixed(2)+"×":"1.00×"}</td><td><b>${x.lt} d</b></td><td><b>${x.etd}</b></td><td>${x.capEtd?`<b>${x.capEtd}</b>`:esc(x.capNote||"—")}${x.wpType!==undefined?`<div class="muted">WP ${esc(x.wpType||"any")}</div>`:""}${x.booking?`<div class="muted">${esc(x.booking)}</div>`:""}</td></tr>`).join("")}</tbody></table></div>`;
+ $("historyTable").innerHTML=`<div style="overflow:auto"><table><thead><tr><th>Calculated</th><th>Drawing</th><th>Start</th><th>CCT</th><th>Branch</th><th>Qty</th><th>Customer</th><th>Difficulty</th><th>Special</th><th>Factor</th><th>LT</th><th>ETD</th><th>Capacity ETD</th><th>Materials</th></tr></thead><tbody>${h.map(x=>`<tr><td>${formatDate(new Date(x.date))}</td><td>${esc(x.drawingNo||"—")}<div class="muted">${esc(x.inputSource||"Manual")}</div></td><td>${x.start}</td><td>${x.cct}</td><td>${x.branch??"—"}${x.branchLevel?` (L${x.branchLevel})`:""}</td><td>${x.qty??1}</td><td>${esc(x.customer)}</td><td>${esc(x.difficulty)}</td><td>${esc(x.special)}</td><td>${x.qtyFactor?Number(x.qtyFactor).toFixed(2)+"×":"1.00×"}</td><td><b>${x.lt} d</b></td><td><b>${x.etd}</b></td><td>${x.capEtd?`<b>${x.capEtd}</b>`:esc(x.capNote||"—")}${x.wpType!==undefined?`<div class="muted">WP ${esc(x.wpType||"any")}</div>`:""}${x.booking?`<div class="muted">${esc(x.booking)}</div>`:""}</td><td>${esc(x.mat||"—")}</td></tr>`).join("")}</tbody></table></div>`;
 }
 function renderMaster(){
  $("cctMaster").innerHTML=`<table><thead><tr><th>Range</th><th>Min</th><th>Max</th><th>Base Weeks</th><th>Base Days</th><th>Drawing Days</th></tr></thead><tbody>${master.cct.map((r,i)=>`<tr>
@@ -682,7 +775,7 @@ function bindMaster(){
 }
 function exportMaster(){download("manufacturing_lt_master.json",JSON.stringify(master,null,2),"application/json")}
 function importMaster(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const x=JSON.parse(r.result);if(!x.cct||!x.customers||!x.difficulty||!x.specials)throw Error();master=normalize(x);saveMaster();renderAll();alert("Master data imported.")}catch(_){alert("Invalid master data file.")}};r.readAsText(f)}
-function exportCSV(){const h=history();if(!h.length)return alert("No history to export.");const rows=[["Calculated","Drawing","Input Source","Start","CCT","Branch Count","Branch Level","Qty","Customer","Difficulty","Special","Qty Factor","Pre-Qty LT Days","LT Days","ETD","WP Type","Capacity ETD","Capacity Note"],...h.map(x=>[x.date,x.drawingNo??"",x.inputSource??"Manual",x.start,x.cct,x.branch??"",x.branchLevel??"",x.qty??1,x.customer,x.difficulty,x.special,x.qtyFactor??1,x.preQtyLT??x.lt,x.lt,x.etd,x.wpType??"",x.capEtd??"",x.capNote??""])];download("manufacturing_lt_history.csv",rows.map(r=>r.map(v=>`"${String(v).replaceAll('"','""')}"`).join(",")).join("\n"),"text/csv")}
+function exportCSV(){const h=history();if(!h.length)return alert("No history to export.");const rows=[["Calculated","Drawing","Input Source","Start","CCT","Branch Count","Branch Level","Qty","Customer","Difficulty","Special","Qty Factor","Pre-Qty LT Days","LT Days","ETD","WP Type","Capacity ETD","Capacity Note","Materials"],...h.map(x=>[x.date,x.drawingNo??"",x.inputSource??"Manual",x.start,x.cct,x.branch??"",x.branchLevel??"",x.qty??1,x.customer,x.difficulty,x.special,x.qtyFactor??1,x.preQtyLT??x.lt,x.lt,x.etd,x.wpType??"",x.capEtd??"",x.capNote??"",x.mat??""])];download("manufacturing_lt_history.csv",rows.map(r=>r.map(v=>`"${String(v).replaceAll('"','""')}"`).join(",")).join("\n"),"text/csv")}
 function download(name,data,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)}
 function notice(id,msg,cls){$(id).innerHTML=`<div class="notice ${cls}">${msg}</div>`}
 function localISODate(d){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}
