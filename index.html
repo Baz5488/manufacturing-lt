@@ -171,7 +171,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div><label>① Factory stock <span class="muted">(checked first)</span></label>
 <div class="actions"><button class="secondary" id="loadStockBtn">Load stock file</button><button class="secondary" id="clearStock">Remove</button><input id="loadStock" type="file" accept=".xlsx,.xls,.csv" style="display:none"></div>
 <div id="stockStatus" class="muted"></div>
-<p class="muted">Columns found by header: part (Company PN / Item Code / Part No / 品番) and stock (Free Stock / Available / Stock / Qty).</p></div>
+<p class="muted">E.g. the factory <b>Report Stock Value</b> (.xlsx). Columns found by header: part (Item ID / Company PN / Item Code / Part No / 品番), stock (Qty / Free Stock / Available / Stock), and U/M and Location when present. Quantities in other units of the same kind are converted (e.g. BOM mm → stock Mtr).</p></div>
 </div>
 <div class="form-row" style="margin-top:10px">
 <div class="field"><label>Warehouse → factory transit <span class="muted">(days)</span></label><input id="transitDays" type="number" min="0" step="1"><div class="muted">Days to bring parts from S3000 / S4000 to the factory: added to warehouse stock (today + transit) and to 次の納期.</div></div>
@@ -635,7 +635,7 @@ function pastePrones(e){
 function materialAge(d){const days=Math.floor((Date.now()-Date.parse(d.loaded))/86400000);return days<=0?"today":days===1?"yesterday":`${days} days ago`}
 function renderMaterialData(){
  const s=materialData("stock"),o=materialData("orders");
- $("stockStatus").innerHTML=s?`✓ <b>${esc(s.file)}</b> (sheet ${esc(s.sheet)}) — ${fmtNum(s.rows)} row(s), loaded ${materialAge(s)}.<br>Columns: part <code>${esc(s.columns.part)}</code>, stock <code>${esc(s.columns.qty)}</code>`:'<span style="color:var(--red)">Not loaded — upload the factory stock so it is checked first.</span>';
+ $("stockStatus").innerHTML=s?`✓ <b>${esc(s.file)}</b> (sheet ${esc(s.sheet)}) — ${fmtNum(s.rows)} item(s)${s.printed?`, printed ${formatDate(new Date(s.printed+"T00:00:00"))}`:""}, loaded ${materialAge(s)}.<br>Columns: part <code>${esc(s.columns.part)}</code>, stock <code>${esc(s.columns.qty)}</code>${s.columns.unit?`, unit <code>${esc(s.columns.unit)}</code>`:""}${s.columns.location?`, location <code>${esc(s.columns.location)}</code>`:""}`:'<span style="color:var(--red)">Not loaded — upload the factory stock so it is checked first.</span>';
  if(!o)$("ordersStatus").innerHTML="Not loaded.";
  else if(o.format==="items")$("ordersStatus").innerHTML=`✓ <b>${esc(o.file)}</b> — ${fmtNum(o.rows)} part(s), updated ${materialAge(o)}.<br>Stock <code>${o.stockColumns.map(esc).join("</code> <code>")||"—"}</code>, open orders <code>${esc(o.columns.open||"—")}</code>, next delivery <code>${esc(o.columns.eta||"—")}</code>`;
  else $("ordersStatus").innerHTML=`✓ <b>${esc(o.file)}</b> (PO list, sheet ${esc(o.sheet)}) — ${fmtNum(o.rows)} open order line(s)${o.skipped?`, ${fmtNum(o.skipped)} closed / received skipped`:""}, loaded ${materialAge(o)}.<br>Columns: part <code>${esc(o.columns.part)}</code>, open qty <code>${esc(o.columns.open)}</code>${o.columns.eta?`, ETA <code>${esc(o.columns.eta)}</code>`:' — <span style="color:var(--red)">no ETA column found</span>'}`;
@@ -653,7 +653,7 @@ function checkMaterialReadiness(r){
  // materials are needed at the shop when production starts after the drawing breakdown
  const start=r.backward?(r.backward.latestStart<today?today:r.backward.latestStart):r.startDate;
  const needBy=LTCore.addDays(start<today?today:start,r.drawingDays),use=pronesUse(o),transit=transitDays();
- const m=LTCore.checkMaterials(bom,{stock:s&&s.items,prones:items?o.items:null,pronesUse:use,orders:o&&!items?o.orders:null,transitDays:transit},{qty:r.qty,needBy,today});
+ const m=LTCore.checkMaterials(bom,{stock:s&&s.items,stockInfo:s&&s.info,prones:items?o.items:null,pronesUse:use,orders:o&&!items?o.orders:null,transitDays:transit},{qty:r.qty,needBy,today});
  if(m.status==="no-data"){box.innerHTML=`<div class="cap muted">📦 Material readiness: ${bom.length} BOM line(s) to check — load the PRONES 品目検索 data (and factory stock) in Master Data → Material Readiness.</div>`;return}
  const c=m.counts,ref=m.readyDate||m.latestKnown;
  const etd=m.delayDays?LTCore.addDays(r.etd,m.delayDays):r.etd;
@@ -671,6 +671,7 @@ function checkMaterialReadiness(r){
      :r.rocket?`<div class="no">🚀 The Rocket search starts ${m.delayDays} day(s) later.${LTCore.addDays(r.rocket.floor,m.delayDays)>r.rocket.deadline?" The Rocket ETD cannot be met unless the late parts are expedited.":""}</div>`
      :`<div>ETD with materials${m.readyDate?"":" (at least)"}: <b>${fd(etd)}</b> <span class="muted">(formula ETD ${fd(r.etd)} + ${m.delayDays} days)</span></div>`):"");
  }
+ if(m.unitIssues)head+=`<p style="color:var(--amber);margin:6px 0 0;font-weight:700">⚠️ ${m.unitIssues} part(s) have a BOM unit that cannot be converted to the stock unit (e.g. Pcs vs Mtr) — their quantities were compared as they are; check them.</p>`;
  if(m.uncertain)head+=`<p class="muted" style="margin:6px 0 0">⚠️ ${m.uncertain} part(s) need more than the next delivery of several open orders (残件数 &gt; 1): PRONES shows only the next date (次の納期), so the later deliveries may arrive after the date shown.</p>`;
  const lines=m.lines.slice().sort((a,b)=>MAT_ORDER.indexOf(a.status)-MAT_ORDER.indexOf(b.status));
  const pStockCell=l=>{if(!l.prones)return m.hasProNES?'<span class="muted">—</span>':"";const st=l.prones.stock,ks=Object.keys(st).filter(k=>st[k]);
@@ -680,22 +681,22 @@ function checkMaterialReadiness(r){
   const poCell=pos.map(p=>`${esc(p.poNo||"PO")}: ${fmtQty(p.open)}${p.eta?" · "+fd(p.eta):" · no date"}`).join("<br>");
   return `<tr><td><b>${esc(l.companyPn||l.partNo)}</b>${l.companyPn&&l.partNo&&l.partNo!==l.companyPn?`<div class="muted">${esc(l.partNo)}</div>`:""}<div class="muted">${esc(l.description)}</div></td>
    <td class="right">${l.need===null?"—":fmtQty(l.need)+u}${l.need!==null?`<div class="muted">${fmtQty(l.perUnit)} × ${r.qty}</div>`:""}</td>
-   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock):'<span class="muted">0</span>'}</td>`:""}
+   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
    ${m.hasProNES?`<td class="right">${pStockCell(l)}</td>`:""}
    <td>${poCell||'<span class="muted">—</span>'}</td>
    <td>${l.readyDate?fd(l.readyDate)+(l.estimated?`<div class="muted">est. ${l.leadTimeDays}d purchase LT</div>`:"")+(l.etaUncertain?'<div class="muted">next delivery only</div>':""):"—"}</td>
-   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}</td></tr>`};
+   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.unitMismatch.length?`<div style="color:var(--amber);font-size:12px">⚠️ unit: BOM ${esc(l.unit||"?")} vs stock ${l.unitMismatch.map(esc).join(", ")} — check</div>`:""}</td></tr>`};
  const okSt=["stock","prones","ordered"],bad=lines.filter(l=>!okSt.includes(l.status)),good=lines.filter(l=>okSt.includes(l.status));
  const thead=`<thead><tr><th>Part</th><th class="right">Need</th>${m.hasStock?'<th class="right">Factory</th>':""}${m.hasProNES?'<th class="right">Warehouse (PRONES)</th>':""}<th>Open orders</th><th>Ready</th><th></th></tr></thead>`;
- const data=[o?`PRONES: ${esc(o.file)} (${materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");
+ const data=[o?`PRONES: ${esc(o.file)} (${materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");
  box.innerHTML=`<div class="cap"><h3>📦 Material readiness · ${m.lines.length} part(s) × Qty ${r.qty}</h3>${head}
   <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Checked: factory stock → warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders. Stock is not reserved for other orders. Data: ${data}.</p>
   ${bad.length?`<div style="overflow:auto"><table>${thead}<tbody>${bad.map(row).join("")}</tbody></table></div>`:""}
   ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${[c.stock?`${c.stock} factory stock`:"",c.prones?`${c.prones} warehouse stock`:"",c.ordered?`${c.ordered} on order in time`:""].filter(Boolean).join(", ")})</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
   <p style="margin:8px 0 0"><button class="secondary small" id="matExport">Export material list (CSV)</button></p></div>`;
  $("matExport").onclick=()=>{
-  const rows=[["Status","Company PN","Part No","Description","Unit","Per harness","Qty","Need","Factory stock","PRONES stock counted","PRONES stock (all)","Open orders","Next delivery","Ready","Short","Needed by"],
-   ...lines.map(l=>[MAT_STATUS[l.status][0],l.companyPn,l.partNo,l.description,l.unit,l.perUnit??"",r.qty,l.need??"",l.stock,l.pronesStock,l.prones?Object.entries(l.prones.stock).map(([k,v])=>`${k} ${v}`).join("; "):"",l.onOrder,(l.pos[0]&&l.pos[0].eta)||(l.prones&&l.prones.nextEta)||"",l.readyDate||"",l.shortBy||"",needBy])];
+  const rows=[["Status","Company PN","Part No","Description","Unit","Per harness","Qty","Need","Factory item","Location","Factory stock","PRONES stock counted","PRONES stock (all)","Open orders","Next delivery","Ready","Short","Needed by"],
+   ...lines.map(l=>[MAT_STATUS[l.status][0],l.companyPn,l.partNo,l.description,l.unit,l.perUnit??"",r.qty,l.need??"",l.stockId,l.location,l.stock,l.pronesStock,l.prones?Object.entries(l.prones.stock).map(([k,v])=>`${k} ${v}`).join("; "):"",l.onOrder,(l.pos[0]&&l.pos[0].eta)||(l.prones&&l.prones.nextEta)||"",l.readyDate||"",l.shortBy||"",needBy])];
   const name=(importSource.drawingNo||"order").replace(/[^\w.-]+/g,"_");
   download(`materials_${name}.csv`,rows.map(x=>x.map(v=>`"${String(v).replaceAll('"','""')}"`).join(",")).join("\n"),"text/csv");
  };

@@ -247,8 +247,14 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
     - A PRONES purchase-order list (one row per order, with Order Qty / Remaining, ETA, PO No, Status) is also accepted.
   - **PRONES stock columns counted**: S3000 + S4000 (the company warehouses). 他在庫 and any other column are shown but not counted unless ticked.
   - **PRONES → factory transit (days)**: default 0.
-  - **Factory stock** (upload by hand, checked first): header names Company PN / Item Code / Part No / 品番 and Free Stock / Available / Stock / Qty.
-- Part numbers are compared without case, spaces, hyphens, dots or slashes. Data is saved in this browser only; the box shows how old it is.
+  - **Factory stock** (upload by hand, checked first): the factory **Report Stock Value** .xlsx.
+    - The title block is skipped. The *Printed :* date is shown as the date of the stock data.
+    - Columns read: Item ID, Qty, U/M and Location. Other exports work with header names Company PN / Item Code / Part No / 品番 and Free Stock / Available / Stock.
+    - Inactive rows are skipped.
+    - A leading **"+"** on an Item ID is ignored. "+03.00699" and "03.00699" are the same part, and their quantities are added up.
+    - Each part's location(s) are shown in the result and the CSV.
+  - **Units**: stock is converted into the BOM unit when both are the same kind (Mtr ↔ mm ↔ cm, Gr ↔ Kg, Ml ↔ L). A unit that cannot be converted (e.g. BOM Pcs vs stock Mtr) is flagged on the part and in the summary.
+- Part numbers are compared without a leading "+", case, spaces, hyphens, dots or slashes ("2208360-3" = "22083603"). Data is saved in this browser only; the box shows how old it is.
 - Stock is not reserved: parts already promised to other orders are not subtracted.
 - History and CSV export get a **Materials** column (Ready / Late Nd / Order N part(s) / Blocked …).
 - Analyzer results now pass each BOM line's `unit` (and `lead_time_days` when present) to the Planner.
