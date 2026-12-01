@@ -326,3 +326,9 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - **Receiving** (Master Data → Material Readiness, default **2 working days**): a shipment stays *in transit* until arrival + receiving days has passed the factory stock report's print date. Only then is it taken to be in that stock.
 - A shipment that has arrived but is not yet booked shows **arrived — awaiting receipt**, and counts as available today.
 - Core: `LTCore.nextWorkday(iso)`, `LTCore.addWorkdays(iso, n)`.
+
+## V3.24 update — calculator layout
+- **Left column**: Calculation Inputs, then a **Lead Time** card directly under the CALCULATE button. It holds the total days, the breakdown table and the ETD.
+- **Right column**: **Materials & Capacity**, with material readiness, the production capacity check, past orders like this and the Tracker booking. Before a calculation it shows a short hint.
+- The page is wider on large screens (up to 1400 px), so the material table has room.
+- On phones everything stacks: inputs → lead time → materials & capacity, with no sideways scrolling. Wide tables scroll inside their own box.
