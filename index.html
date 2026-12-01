@@ -671,21 +671,22 @@ function checkMaterialReadiness(r){
      :r.rocket?`<div class="no">🚀 The Rocket search starts ${m.delayDays} day(s) later.${LTCore.addDays(r.rocket.floor,m.delayDays)>r.rocket.deadline?" The Rocket ETD cannot be met unless the late parts are expedited.":""}</div>`
      :`<div>ETD with materials${m.readyDate?"":" (at least)"}: <b>${fd(etd)}</b> <span class="muted">(formula ETD ${fd(r.etd)} + ${m.delayDays} days)</span></div>`):"");
  }
- if(c.unit&&m.status!=="check")head+=`<p style="color:var(--amber);margin:6px 0 0;font-weight:700">⚠️ Also ${c.unit} part(s) in a unit that cannot be compared with stock (e.g. wire in Pcs, stock in Mtr) — not in the material-ready date; check them by hand.</p>`;
+ const pres=m.lines.filter(l=>l.presenceOnly).length;
+ if(pres)head+=`<p class="muted" style="margin:6px 0 0">⚠️ ${pres} part(s) (e.g. wire given in Pcs while stock is in Mtr) were checked for <b>in stock or not</b> only — the length needed is not known until the Analyzer gives it.</p>`;
  if(m.uncertain)head+=`<p class="muted" style="margin:6px 0 0">⚠️ ${m.uncertain} part(s) need more than the next delivery of several open orders (残件数 &gt; 1): PRONES shows only the next date (次の納期), so the later deliveries may arrive after the date shown.</p>`;
  const lines=m.lines.slice().sort((a,b)=>MAT_ORDER.indexOf(a.status)-MAT_ORDER.indexOf(b.status));
  const pStockCell=l=>{if(!l.prones)return m.hasProNES?'<span class="muted">—</span>':"";const st=l.prones.stock,ks=Object.keys(st).filter(k=>st[k]);
   return ks.length?ks.map(k=>`<div${use.includes(k)?"":' class="muted" title="not counted"'}>${esc(k)} ${fmtQty(st[k])}${use.includes(k)?"":" ✗"}</div>`).join(""):'<span class="muted">0</span>'};
- const row=l=>{const [t,cls]=MAT_STATUS[l.status];const u=l.unit?" "+esc(l.unit):"";
+ const row=l=>{const [t0,cls]=MAT_STATUS[l.status],t=l.presenceOnly&&l.status==="short"?"Not in stock — order":t0;const u=l.unit?" "+esc(l.unit):"";
   const pos=l.pos.length?l.pos:l.prones&&l.prones.open?[{poNo:l.prones.openCount>1?`${l.prones.openCount} orders`:"order",open:l.prones.open,eta:l.prones.nextEta}]:[];
   const poCell=pos.map(p=>`${esc(p.poNo||"PO")}: ${fmtQty(p.open)}${p.eta?" · "+fd(p.eta):" · no date"}`).join("<br>");
   return `<tr><td><b>${esc(l.companyPn||l.partNo)}</b>${l.companyPn&&l.partNo&&l.partNo!==l.companyPn?`<div class="muted">${esc(l.partNo)}</div>`:""}<div class="muted">${esc(l.description)}</div></td>
    <td class="right">${l.need===null?"—":fmtQty(l.need)+u}${l.need!==null?`<div class="muted">${fmtQty(l.perUnit)} × ${r.qty}</div>`:""}</td>
-   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock)+(l.status==="unit"&&l.stockUnit?" "+esc(l.stockUnit):""):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
+   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock)+(l.presenceOnly&&l.stockUnit?" "+esc(l.stockUnit):""):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
    ${m.hasProNES?`<td class="right">${pStockCell(l)}</td>`:""}
    <td>${poCell||'<span class="muted">—</span>'}</td>
    <td>${l.readyDate?fd(l.readyDate)+(l.estimated?`<div class="muted">est. ${l.leadTimeDays}d purchase LT</div>`:"")+(l.etaUncertain?'<div class="muted">next delivery only</div>':""):"—"}</td>
-   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.unitMismatch.length?`<div class="muted">BOM ${esc(l.unit||"?")}, stock in ${l.unitMismatch.map(esc).join(", ")}</div>`:""}</td></tr>`};
+   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.presenceOnly?`<div style="color:var(--amber);font-size:12px">stock yes/no only — no length (BOM ${esc(l.unit||"?")}, stock ${l.unitMismatch.map(esc).join(", ")})</div>`:""}</td></tr>`};
  const okSt=["stock","prones","ordered"],bad=lines.filter(l=>!okSt.includes(l.status)),good=lines.filter(l=>okSt.includes(l.status));
  const thead=`<thead><tr><th>Part</th><th class="right">Need</th>${m.hasStock?'<th class="right">Factory</th>':""}${m.hasProNES?'<th class="right">Warehouse (PRONES)</th>':""}<th>Open orders</th><th>Ready</th><th></th></tr></thead>`;
  const data=[o?`PRONES: ${esc(o.file)} (${materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");

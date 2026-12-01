@@ -746,8 +746,9 @@
    * next delivery date of the 残数 is known: when several orders are open (残件数 > 1) the date is flagged as uncertain.
    * status per line: "stock" (factory stock) | "prones" (PRONES stock, shipped to the factory, in time) | "ordered" (open
    *   orders, in time) | "late" (ready after needBy) | "short" (all sources not enough) | "no-eta" (needed order has no
-   *   date) | "not-found" (not in the loaded PRONES list) | "unit" (BOM unit not convertible to the stock unit, e.g. a
-   *   wire in Pcs vs stock in Mtr: checked by hand, not in the ready date) | "unknown" (no BOM qty)
+   *   date) | "not-found" (not in the loaded PRONES list) | "unknown" (no BOM qty)
+   * A line whose BOM unit cannot be converted to the stock unit (e.g. a wire in Pcs vs stock in Mtr) is checked for
+   * "in stock or not" only (presenceOnly: the first source with any quantity covers it).
    * Summary: readyDate = latest line ready date (null when a line has no date; latestKnown = latest of the dated lines),
    * delayDays = (readyDate or latestKnown) − needBy, ≥ 0. Overall status: "ready" | "check" | "action" | "late" | "blocked"
    * | "no-data" (nothing loaded) | "no-bom".
@@ -778,7 +779,7 @@
       const pi = pk ? prones[pk] : null;
       // stock quantities are converted into the BOM unit (e.g. factory "Mtr" for a BOM line in mm)
       const units = [];
-      const conv = (q, u) => { if (!q) return 0; const f = unitFactor(u, l.unit); if (f === null) { units.push(u); return q; } return Math.round(q * f * 1000) / 1000; };
+      const conv = (q, u) => { const f = unitFactor(u, l.unit); if (f === null) { units.push(u); return q || 0; } return q ? Math.round(q * f * 1000) / 1000 : 0; };
       const si = sk ? stockInfo[sk] || {} : {};
       const factory = sk ? conv(Number(stock[sk]) || 0, si.unit) : 0;
       const pStock = pi ? conv(Object.keys(pi.stock).filter(c => !use || use.includes(c)).reduce((s, c) => s + (Number(pi.stock[c]) || 0), 0), pi.unit) : 0;
@@ -795,22 +796,23 @@
       delete r.keys;
       if (need === null) return r;
       // BOM unit not convertible to the stock unit (e.g. a wire as "3 Pcs" while stock is in Mtr, until the Analyzer gives
-      // lengths for every drawing): no decision, a person checks it ("unit")
-      if (r.unitMismatch.length) { r.status = "unit"; return r; }
+      // lengths for every drawing): only "in stock or not" is checked - the first source with any quantity covers it
+      r.presenceOnly = r.unitMismatch.length > 0;
+      const target = r.presenceOnly ? Number.MIN_VALUE : need;
       // sources in order: factory stock (today), PRONES stock (today + transit), purchase orders (ETA + transit)
       const sources = [{ kind: "stock", qty: factory, date: today }, { kind: "prones", qty: pStock, date: later(today, transit) }]
         .concat(pos.map(o => ({ kind: "ordered", qty: o.open, date: o.eta ? later(o.eta < today ? today : o.eta, transit) : null, po: o })));
       let have = 0, noEta = false;
       for (const src of sources) {
-        if (have >= need) break;
+        if (have >= target) break;
         if (!(src.qty > 0)) continue;
         have += src.qty; r.used.push(src.kind);
-        if (src.po) { r.pos.push(src.po); if (src.po.count > 1) r.etaUncertain = true; }
+        if (src.po) { r.pos.push(src.po); if (src.po.count > 1 && !r.presenceOnly) r.etaUncertain = true; }
         if (!src.date) { noEta = true; continue; }
         if (!r.readyDate || src.date > r.readyDate) r.readyDate = src.date;
       }
-      if (have < need) {
-        r.shortBy = Math.round((need - have) * 1000) / 1000;
+      if (have < target) {
+        r.shortBy = r.presenceOnly ? 0 : Math.round((need - have) * 1000) / 1000;
         if (prones && !pi && !sk) { r.status = "not-found"; r.readyDate = null; return r; }
         r.status = "short";
         // not ordered yet: the part's purchase LT (from the BOM), if known, gives an estimated date
