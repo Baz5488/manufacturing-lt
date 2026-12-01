@@ -219,31 +219,37 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 ## V3.17 update — past lead time: say when the Tracker does not send it
 - When the Tracker link works but the Tracker does not send past lead times yet (its `Code.gs` is older than V3.16), the 📊 box now says so instead of staying hidden.
 
-## V3.18 update — Material readiness (BOM vs factory stock and PRONES)
-- After a calculation, a **📦 Material readiness** box checks every BOM part from the Analyzer against factory stock and open PRONES purchase orders.
-  - Need = BOM qty per harness × manufacturing qty. The same part on several BOM lines is added up.
-  - Factory stock covers the need first, then the open PRONES orders, earliest ETA first.
-  - Materials are **needed at the shop by** start date + drawing breakdown days, because cutting starts after the breakdown. A repeat order needs them on the start date. In backward planning the latest start date is used.
-  - Status per part:
-    - **In stock**
-    - **On order — in time**
-    - **On order — late** (the ETA is after the needed date)
-    - **On order — no ETA**
-    - **Not enough — order** (stock + open orders are short). If the BOM line has a purchase LT (`leadTimeDays`), the Planner estimates the arrival as today + LT.
-    - **No BOM qty**
+## V3.18 update — Material readiness (BOM vs PRONES and factory stock)
+- After a calculation, a **📦 Material readiness** box checks every BOM part from the Analyzer. Each part's need is covered in this order:
+  1. **Factory stock**: at the shop, ready today. This file is optional.
+  2. **PRONES stock**: the S3000 / S4000 … warehouse columns. Ready on today + **PRONES → factory transit days**.
+  3. **PRONES open orders**: 残数, arriving on 次の納期 + transit days.
+- Need = BOM qty per harness × manufacturing qty. The same part on several BOM lines is added up.
+- Materials are **needed at the shop by** start date + drawing breakdown days, because cutting starts after the breakdown. A repeat order needs them on the start date. In backward planning the latest start date is used.
+- Status per part:
+  - **Factory stock**
+  - **PRONES stock**
+  - **On order — in time**
+  - **Late**
+  - **On order — no date**
+  - **Not enough — order**. If the BOM line has a purchase LT (`leadTimeDays`), the arrival is estimated as today + LT + transit.
+  - **Not in PRONES data**
+  - **No BOM qty**
+- **残件数 > 1**: PRONES 品目検索 shows only the next delivery date (次の納期). When a part needs more than one of several open orders, its date is marked *next delivery only*, because the later deliveries may come after it.
 - When the last part arrives after the needed date, the **ETD moves by the same number of days** (*ETD with materials*):
   - The capacity check starts from that material-ready ETD.
   - A Rocket search starts that many days later.
   - A backward plan warns that the required ETD cannot be met and shows the earliest ETD with materials.
-- **Export material list (CSV)** lists every part with need, stock, PRONES orders, ready date and shortage, for purchasing.
-- **Master Data → Material Readiness**: load the factory stock and PRONES exports (.xlsx, .xls or .csv). The Planner finds the header row and columns by their names:
-  - part: Company PN / Item Code / Part No / Kode Barang / 品番
-  - stock: Free Stock / Available / Stock / Qty
-  - open quantity: Open / Remaining qty, else Order Qty − Received Qty
-  - ETA / Delivery Date, PO No and Status. Closed, received and cancelled orders are skipped.
-
-  Part numbers are compared without case, spaces, hyphens, dots or slashes. The files are saved in this browser only; load them again when they change. The box shows how old they are.
-- Stock is the whole factory stock: parts already reserved for other orders are not subtracted.
+- **Export material list (CSV)** lists every part with need, stock per source, open orders, ready date and shortage, for purchasing.
+- **Master Data → Material Readiness**:
+  - **PRONES 品目検索**: load an export (.xlsx / .csv), or select result rows **with the header row** on the 品目検索 page, copy them and paste them into the box. Pasted parts are added to the loaded list, so a BOM can be filled in search by search.
+    - Columns read: 品番 (the 材料 / 製品 badge is removed), S#### and 他在庫 stock, 残件数, 残数, 次の納期, and the unit from 仕入先 (単位 Pcs).
+    - A PRONES purchase-order list (one row per order, with Order Qty / Remaining, ETA, PO No, Status) is also accepted.
+  - **PRONES stock columns counted**: by default S3000 + S4000. 他在庫 is shown but not counted until it is ticked.
+  - **PRONES → factory transit (days)**: default 0.
+  - **Factory stock** (optional): header names Company PN / Item Code / Part No / 品番 and Free Stock / Available / Stock / Qty.
+- Part numbers are compared without case, spaces, hyphens, dots or slashes. Data is saved in this browser only; the box shows how old it is.
+- Stock is not reserved: parts already promised to other orders are not subtracted.
 - History and CSV export get a **Materials** column (Ready / Late Nd / Order N part(s) / Blocked …).
 - Analyzer results now pass each BOM line's `unit` (and `lead_time_days` when present) to the Planner.
-- Core: `LTCore.parseStockTable(rows)`, `LTCore.parseOrdersTable(rows)`, `LTCore.checkMaterials(bom, { stock, orders }, { qty, needBy, today })`.
+- Core: `LTCore.parsePronesItems(rows)`, `LTCore.parseOrdersTable(rows)`, `LTCore.parseStockTable(rows)`, `LTCore.checkMaterials(bom, { prones, pronesUse, orders, stock, transitDays }, { qty, needBy, today })`.

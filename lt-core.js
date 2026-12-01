@@ -653,20 +653,75 @@
   }
 
   /**
-   * Check every BOM line against factory stock and open PRONES orders.
+   * PRONES 品目検索 list (one row per item): 品番 | 名称 | 仕入先 | S3000 | S4000 | 他在庫 | 残件数 | 残数 | 次の納期 | 登録日.
+   * Warehouse stock columns = "S" + digits (S3000, S4000 ...) and 他在庫 / 在庫; open orders = 残数 (qty) and 残件数 (number of
+   * open orders), the earliest of them arrives on 次の納期. The 品番 cell may start with the 材料 / 製品 badge.
+   * -> { format: "items", items: { PARTKEY: { partNo, type, name, unit, stock: { S3000: 12, ... }, open, openCount, nextEta } },
+   *      stockColumns: ["S3000", "S4000", "他在庫"], rows }
+   */
+  const PRONES_STOCK_COL = k => /^s\d{3,5}$/.test(k) || ["他在庫", "在庫", "在庫数", "倉庫在庫"].includes(k);
+  const PRONES_OPEN = ["残数", "発注残", "注文残", "手配残", "注残", "openqty", "remaining"];
+  const PRONES_COUNT = ["残件数", "件数"];
+  const PRONES_ETA = ["次の納期", "次回納期", "納期", "nexteta", "eta"];
+  function isPronesItemList(rows) { return pronesHeader(rows) >= 0; }
+  function pronesHeader(rows) {
+    for (let i = 0; i < Math.min(15, (rows || []).length); i++) {
+      const keys = (rows[i] || []).map(colKey);
+      if (keys.includes("品番") && (keys.some(PRONES_STOCK_COL) || keys.some(k => PRONES_OPEN.includes(k)))) return i;
+    }
+    return -1;
+  }
+  function parsePronesItems(rows) {
+    const h = pronesHeader(rows);
+    if (h < 0) throw new Error("Not a PRONES 品目検索 list (no 品番 with S3000 / S4000 / 他在庫 / 残数 columns).");
+    const header = rows[h], keys = header.map(colKey);
+    const col = list => { for (const a of list) { const i = keys.indexOf(a); if (i >= 0) return i; } return -1; };
+    const iPart = keys.indexOf("品番"), iName = keys.findIndex(k => k.startsWith("名称")), iSup = keys.findIndex(k => k.startsWith("仕入先"));
+    const iOpen = col(PRONES_OPEN), iCount = col(PRONES_COUNT), iEta = col(PRONES_ETA), iType = col(["区分", "種別", "type"]);
+    const stockCols = keys.map((k, j) => j).filter(j => PRONES_STOCK_COL(keys[j]));
+    const items = {};
+    let count = 0;
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      let raw = str(row[iPart]), type = iType >= 0 ? str(row[iType]) : "";
+      const badge = raw.match(/^(材料|製品)\s*/);
+      if (badge) { type = badge[1]; raw = raw.slice(badge[0].length); }
+      const k = partKey(raw);
+      if (!k) continue;
+      count++;
+      const stock = {};
+      for (const j of stockCols) { const q = numOf(row[j]); if (q !== null) stock[str(header[j])] = q; }
+      const unit = iSup >= 0 ? (str(row[iSup]).match(/単位\s*([^\s]+)/) || [])[1] || "" : "";
+      items[k] = { partNo: raw, type, name: iName >= 0 ? str(row[iName]) : "", unit, stock,
+        open: iOpen >= 0 ? numOf(row[iOpen]) || 0 : 0, openCount: iCount >= 0 ? numOf(row[iCount]) || 0 : 0,
+        nextEta: iEta >= 0 ? dateOf(row[iEta]) : null };
+    }
+    return { format: "items", items, rows: count, stockColumns: stockCols.map(j => str(header[j])),
+      columns: { part: "品番", open: iOpen >= 0 ? str(header[iOpen]) : "", eta: iEta >= 0 ? str(header[iEta]) : "", count: iCount >= 0 ? str(header[iCount]) : "" } };
+  }
+
+  /**
+   * Check every BOM line: factory stock, then PRONES warehouse stock, then open purchase orders.
    * bom:   [ { partNo, companyPn, description, category, qty (per harness), unit, leadTimeDays } ]
-   * data:  { stock: parseStockTable().items | null, orders: parseOrdersTable().orders | null }
+   * data:  { stock: parseStockTable().items | null,                       factory stock (at the shop: ready today)
+   *          prones: parsePronesItems().items | null, pronesUse: ["S3000", ...] stock columns counted,
+   *          orders: parseOrdersTable().orders | null,                     PO lines with their own ETA (optional)
+   *          transitDays: PRONES warehouse / supplier -> factory days (added to PRONES stock and order dates) }
    * order: { qty (harnesses), needBy: "YYYY-MM-DD" (materials needed at the shop), today: "YYYY-MM-DD" }
-   * A line is ready on the date its stock plus the open orders (earliest ETA first) cover the need.
-   * status per line: "stock" | "ordered" (covered by POs on time) | "late" (a PO arrives after needBy)
-   *                  | "short" (stock + all POs not enough) | "no-eta" (needed PO has no ETA) | "unknown" (no BOM qty)
+   * A line is ready on the date the sources used to cover its need have all arrived. With the 品目検索 list only the
+   * next delivery date of the 残数 is known: when several orders are open (残件数 > 1) the date is flagged as uncertain.
+   * status per line: "stock" (factory stock) | "prones" (PRONES stock, shipped to the factory, in time) | "ordered" (open
+   *   orders, in time) | "late" (ready after needBy) | "short" (all sources not enough) | "no-eta" (needed order has no
+   *   date) | "not-found" (not in the loaded PRONES list) | "unknown" (no BOM qty)
    * Summary: readyDate = latest line ready date (null when a line has no date; latestKnown = latest of the dated lines),
    * delayDays = (readyDate or latestKnown) − needBy, ≥ 0. Overall status: "ready" | "check" | "action" | "late" | "blocked"
-   * | "no-data" (no stock / PRONES loaded) | "no-bom".
+   * | "no-data" (nothing loaded) | "no-bom".
    */
   function checkMaterials(bom, data, order) {
-    const d = data || {}, stock = d.stock || null, orders = Array.isArray(d.orders) ? d.orders : null;
+    const d = data || {}, stock = d.stock || null, prones = d.prones || null, orders = Array.isArray(d.orders) ? d.orders : null;
+    const use = Array.isArray(d.pronesUse) ? d.pronesUse : null, transit = Math.max(0, Number(d.transitDays) || 0);
     const qty = Math.max(1, Number(order && order.qty) || 1), needBy = order && order.needBy, today = (order && order.today) || null;
+    const later = (iso, days) => iso && days ? addDays(iso, days) : iso;
     const byPart = {};
     for (const o of orders || []) for (const k of o.keys || [o.part]) (byPart[k] = byPart[k] || []).push(o);
     // the same part on several BOM lines needs their total
@@ -681,40 +736,50 @@
         leadTimeDays: numOf(b.leadTimeDays), keys, perUnit: per, bomLines: 1 };
       seen[id] = l; lines.push(l);
     }
-    const hasStock = !!stock, hasOrders = !!orders;
     const out = lines.map(l => {
       const need = l.perUnit === null ? null : Math.round(l.perUnit * qty * 1000) / 1000;
-      const sk = hasStock ? l.keys.find(k => k in stock) : null;
-      const inStock = sk ? Number(stock[sk]) || 0 : 0;
-      const pos = [];
-      const seenPo = new Set();
-      for (const k of l.keys) for (const o of byPart[k] || []) if (!seenPo.has(o)) { seenPo.add(o); pos.push(o); }
+      const sk = stock ? l.keys.find(k => k in stock) : null;
+      const pk = prones ? l.keys.find(k => k in prones) : null;
+      const pi = pk ? prones[pk] : null;
+      const factory = sk ? Number(stock[sk]) || 0 : 0;
+      const pStock = pi ? Object.keys(pi.stock).filter(c => !use || use.includes(c)).reduce((s, c) => s + (Number(pi.stock[c]) || 0), 0) : 0;
+      // purchase orders: the PO list (own ETAs), else the 品目検索 backlog (残数, next delivery 次の納期)
+      const pos = [], seenPo = new Set();
+      for (const k of l.keys) for (const o of byPart[k] || []) if (!seenPo.has(o)) { seenPo.add(o); pos.push({ poNo: o.poNo, open: o.open, eta: o.eta }); }
+      if (!pos.length && pi && pi.open > 0) pos.push({ poNo: pi.openCount > 1 ? `${pi.openCount} open orders` : "open order", open: pi.open, eta: pi.nextEta, count: pi.openCount });
       pos.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : (a.eta || "9999") > (b.eta || "9999") ? 1 : 0);
       const onOrder = pos.reduce((s, o) => s + o.open, 0);
-      const r = Object.assign({}, l, { need, stock: inStock, stockFound: !!sk, onOrder, pos: [], readyDate: null, status: "unknown", shortBy: 0 });
+      const r = Object.assign({}, l, { need, stock: factory, stockFound: !!sk, prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
+        pronesStock: pStock, onOrder, pos: [], used: [], readyDate: null, status: "unknown", shortBy: 0, etaUncertain: false });
       delete r.keys;
       if (need === null) return r;
-      if (inStock >= need) { r.status = "stock"; r.readyDate = today; return r; }
-      let have = inStock;
-      for (const o of pos) {
+      // sources in order: factory stock (today), PRONES stock (today + transit), purchase orders (ETA + transit)
+      const sources = [{ kind: "stock", qty: factory, date: today }, { kind: "prones", qty: pStock, date: later(today, transit) }]
+        .concat(pos.map(o => ({ kind: "ordered", qty: o.open, date: o.eta ? later(o.eta < today ? today : o.eta, transit) : null, po: o })));
+      let have = 0, noEta = false;
+      for (const src of sources) {
         if (have >= need) break;
-        have += o.open; r.pos.push({ poNo: o.poNo, open: o.open, eta: o.eta });
-        if (!o.eta) { r.status = "no-eta"; break; }
-        r.readyDate = o.eta;
+        if (!(src.qty > 0)) continue;
+        have += src.qty; r.used.push(src.kind);
+        if (src.po) { r.pos.push(src.po); if (src.po.count > 1) r.etaUncertain = true; }
+        if (!src.date) { noEta = true; continue; }
+        if (!r.readyDate || src.date > r.readyDate) r.readyDate = src.date;
       }
-      if (r.status === "no-eta") { r.readyDate = null; return r; }
       if (have < need) {
-        r.status = "short"; r.shortBy = Math.round((need - have) * 1000) / 1000;
+        r.shortBy = Math.round((need - have) * 1000) / 1000;
+        if (prones && !pi && !sk) { r.status = "not-found"; r.readyDate = null; return r; }
+        r.status = "short";
         // not ordered yet: the part's purchase LT (from the BOM), if known, gives an estimated date
-        r.readyDate = r.leadTimeDays !== null && today ? addDays(today, r.leadTimeDays) : null;
+        r.readyDate = r.leadTimeDays !== null && today ? later(addDays(today, r.leadTimeDays), transit) : null;
         r.estimated = r.readyDate !== null;
         return r;
       }
-      if (today && r.readyDate < today) r.readyDate = today; // overdue PO: counted as arriving today at the earliest
-      r.status = needBy && r.readyDate > needBy ? "late" : "ordered";
+      if (noEta) { r.status = "no-eta"; r.readyDate = null; return r; }
+      const last = r.used[r.used.length - 1];
+      r.status = needBy && r.readyDate > needBy ? "late" : last;
       return r;
     });
-    const counts = { stock: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, unknown: 0 };
+    const counts = { stock: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unknown: 0 };
     out.forEach(r => counts[r.status]++);
     const dated = out.filter(r => r.status !== "unknown");
     const undated = dated.some(r => !r.readyDate);
@@ -724,16 +789,16 @@
     const ref = readyDate || latestKnown;
     const delayDays = ref && needBy && ref > needBy ? Math.round((isoToUTC(ref) - isoToUTC(needBy)) / 86400000) : 0;
     const toOrder = out.filter(r => r.status === "short" && r.estimated).length;
-    const blocked = counts.short - toOrder + counts["no-eta"];
-    // blocked: a line has no ready date (short without a purchase LT, or a PO without ETA); late: ready after needBy;
-    // action: parts still to be ordered but in time; check: lines without a BOM quantity
+    const blocked = counts.short - toOrder + counts["no-eta"] + counts["not-found"];
+    // blocked: a line has no ready date (short without a purchase LT, an order without a date, not in the PRONES list);
+    // late: ready after needBy; action: parts still to be ordered but in time; check: lines without a BOM quantity
     return {
-      status: !out.length ? "no-bom" : !hasStock && !hasOrders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown ? "check" : "ready",
-      toOrder,
-      hasStock, hasOrders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
+      status: !out.length ? "no-bom" : !stock && !prones && !orders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown ? "check" : "ready",
+      toOrder, blocked, transitDays: transit, uncertain: out.filter(r => r.etaUncertain).length,
+      hasStock: !!stock, hasProNES: !!prones, hasOrders: !!orders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
     };
   }
 
   return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
-    MATERIAL_COLUMNS, partKey, parseStockTable, parseOrdersTable, checkMaterials };
+    MATERIAL_COLUMNS, partKey, parseStockTable, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
