@@ -299,7 +299,8 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - **What is read from each invoice**:
   - part no., qty and unit from the attached sheet (`AS…`: CONTROL NO. | … | PART NO. | PART NAME | ORIGIN | QTY | UNIT, up to the TOTAL row);
   - invoice no., ship date (*SAILING ON OR ABOUT*);
-  - **air or sea**: air when *BY* / *VESSEL* names a courier or air (FedEx `C_FDX`, DHL, UPS, AWB …), otherwise sea.
+  - **air or sea** from the folder: a file under a folder with `AIR` in its name (e.g. `2025_AIR_IV_PL`) is air, one under `SEA` (e.g. `2025_SEA_IV_PL`) is sea. Pick the parent folder (`輸出03_インボイス(通関)`) to read both.
+    - For files picked one by one, the mode is guessed from *BY* / *VESSEL*: air when they name a courier or air (FedEx `C_FDX`, DHL, UPS, AWB …), otherwise sea.
 - **Arrival** = ship date + **air 3 days** / **sea 21 days**, editable in Master Data.
 - A shipment counts as **in transit** while its arrival is after the factory stock report's print date. Earlier arrivals are taken to be in that stock already. Without a factory stock file, today is used.
 - **Check order**:
