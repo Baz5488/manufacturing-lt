@@ -221,8 +221,8 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 
 ## V3.18 update — Material readiness (BOM vs PRONES and factory stock)
 - After a calculation, a **📦 Material readiness** box checks every BOM part from the Analyzer. Each part's need is covered in this order:
-  1. **Factory stock**: at the shop, ready today. This file is optional.
-  2. **PRONES stock**: the S3000 / S4000 … warehouse columns. Ready on today + **PRONES → factory transit days**.
+  1. **Factory stock**: uploaded by hand in Master Data, checked first, ready today.
+  2. If that is not enough: **company warehouse S3000 + S4000** from PRONES. Ready on today + **warehouse → factory transit days**.
   3. **PRONES open orders**: 残数, arriving on 次の納期 + transit days.
 - Need = BOM qty per harness × manufacturing qty. The same part on several BOM lines is added up.
 - Materials are **needed at the shop by** start date + drawing breakdown days, because cutting starts after the breakdown. A repeat order needs them on the start date. In backward planning the latest start date is used.
@@ -245,9 +245,9 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
   - **PRONES 品目検索**: load an export (.xlsx / .csv), or select result rows **with the header row** on the 品目検索 page, copy them and paste them into the box. Pasted parts are added to the loaded list, so a BOM can be filled in search by search.
     - Columns read: 品番 (the 材料 / 製品 badge is removed), S#### and 他在庫 stock, 残件数, 残数, 次の納期, and the unit from 仕入先 (単位 Pcs).
     - A PRONES purchase-order list (one row per order, with Order Qty / Remaining, ETA, PO No, Status) is also accepted.
-  - **PRONES stock columns counted**: by default S3000 + S4000. 他在庫 is shown but not counted until it is ticked.
+  - **PRONES stock columns counted**: S3000 + S4000 (the company warehouses). 他在庫 and any other column are shown but not counted unless ticked.
   - **PRONES → factory transit (days)**: default 0.
-  - **Factory stock** (optional): header names Company PN / Item Code / Part No / 品番 and Free Stock / Available / Stock / Qty.
+  - **Factory stock** (upload by hand, checked first): header names Company PN / Item Code / Part No / 品番 and Free Stock / Available / Stock / Qty.
 - Part numbers are compared without case, spaces, hyphens, dots or slashes. Data is saved in this browser only; the box shows how old it is.
 - Stock is not reserved: parts already promised to other orders are not subtracted.
 - History and CSV export get a **Materials** column (Ready / Late Nd / Order N part(s) / Blocked …).
