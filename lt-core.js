@@ -735,6 +735,95 @@
   }
 
   /**
+   * PRONES "S3000/S4000 在庫・手配" workbook (sheets: { name: rows }), the extract made by stock_and_orders_for_parts.sql:
+   *   在庫・手配            PART NO. | S3000 | S4000 | 手配日 | 手配納期 | 納期回答 | 手配数 | 仕入先 | 手配番号 | 手配残件数 | 備考
+   *                         (one row per part; only one of its open orders is shown)
+   *   手配履歴(2025年以降)  材料番号 | 手配番号 | 手配日 | 手配納期 | 回答納期 | 手配数 | 受入数 | 最終受入日 | 完納区分 | 手配残 |
+   *                         在庫場所 | 仕入先番号 | 仕入先 | 備考   (every order; open = 手配残 "○")
+   * Open orders come from the history sheet (open qty = 手配数 − 受入数, date = 回答納期, else 手配納期, with the warehouse
+   * the order is delivered to); without it, from the one order on the 在庫・手配 row. The footer "YYYY/MM/DD HH:MM 抽出"
+   * is the data date. -> parsePronesItems() format plus items[k].orders = [ { poNo, open, eta, answered, loc, supplier } ].
+   * The extract lists only parts with S3000 / S4000 stock ≠ 0: a part not in it has no warehouse stock.
+   */
+  function pronesStockHeader(rows) {
+    for (let i = 0; i < Math.min(10, (rows || []).length); i++) {
+      const k = (rows[i] || []).map(colKey);
+      if ((k.includes("partno") || k.includes("材料番号") || k.includes("品番")) && k.some(x => /^s\d{3,5}$/.test(x)) && !k.includes("手配残")) return i;
+    }
+    return -1;
+  }
+  function pronesHistoryHeader(rows) {
+    for (let i = 0; i < Math.min(10, (rows || []).length); i++) {
+      const k = (rows[i] || []).map(colKey);
+      if (k.includes("材料番号") && k.includes("手配数") && (k.includes("手配残") || k.includes("完納区分"))) return i;
+    }
+    return -1;
+  }
+  function isPronesStockWorkbook(sheets) { return Object.values(sheets || {}).some(r => pronesStockHeader(r) >= 0); }
+  function parsePronesStockWorkbook(sheets) {
+    const names = Object.keys(sheets || {});
+    const main = names.find(n => pronesStockHeader(sheets[n]) >= 0);
+    if (!main) throw new Error("No PRONES stock sheet (PART NO. with S3000 / S4000 columns) found.");
+    const rows = sheets[main], h = pronesStockHeader(rows), header = rows[h], keys = header.map(colKey);
+    const col = list => { for (const a of list) { const i = keys.indexOf(a); if (i >= 0) return i; } return -1; };
+    const iPart = col(["partno", "材料番号", "品番"]), stockCols = keys.map((k, j) => j).filter(j => /^s\d{3,5}$/.test(keys[j]));
+    const iDue = col(["手配納期"]), iReply = col(["納期回答", "回答納期"]), iQty = col(["手配数"]), iSup = col(["仕入先"]), iNo = col(["手配番号"]), iCount = col(["手配残件数"]);
+    let extracted = null;
+    const items = {};
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      const raw = str(row[iPart]);
+      const m = raw.match(/^(\d{4}\/\d{1,2}\/\d{1,2})(?:\s+\d{1,2}:\d{2})?\s*抽出/);
+      if (m) { extracted = extracted || dateOf(m[1]); continue; }
+      const k = partKey(raw);
+      if (!k || raw.length > 60) continue;
+      const stock = {};
+      for (const j of stockCols) { const q = numOf(row[j]); stock[str(header[j])] = q || 0; }
+      const count = iCount >= 0 ? numOf(row[iCount]) || 0 : 0;
+      const it = { partNo: raw, type: "材料", name: "", unit: "", stock, open: 0, openCount: count, nextEta: null, orders: [] };
+      const q = iQty >= 0 ? numOf(row[iQty]) : null;
+      if (count > 0 && q) {
+        const reply = iReply >= 0 ? dateOf(row[iReply]) : null, due = iDue >= 0 ? dateOf(row[iDue]) : null;
+        it.orders.push({ poNo: iNo >= 0 ? str(row[iNo]) : "", open: q, eta: reply || due, answered: !!reply, loc: "", supplier: iSup >= 0 ? str(row[iSup]) : "" });
+        it.summaryOnly = true; // replaced by the history sheet when it is there
+      }
+      items[k] = it;
+    }
+    const hist = names.find(n => pronesHistoryHeader(sheets[n]) >= 0);
+    let histOrders = 0;
+    if (hist) {
+      const hr = sheets[hist], hh = pronesHistoryHeader(hr), hk = hr[hh].map(colKey), c = n => hk.indexOf(n);
+      const iP = c("材料番号"), iN = c("手配番号"), iD = c("手配納期"), iR = c("回答納期"), iQ = c("手配数"), iRc = c("受入数"), iDone = c("完納区分"), iOpen = c("手配残"), iLoc = c("在庫場所"), iS = c("仕入先");
+      const seen = new Set();
+      for (const row of hr.slice(hh + 1)) {
+        if (!row) continue;
+        const k = partKey(row[iP]);
+        if (!k) continue;
+        const isOpen = iOpen >= 0 ? str(row[iOpen]) !== "" : str(row[iDone]) === "0";
+        if (!isOpen) continue;
+        const open = (numOf(row[iQ]) || 0) - (iRc >= 0 ? numOf(row[iRc]) || 0 : 0);
+        if (open <= 0) continue;
+        const it = items[k] || (items[k] = { partNo: str(row[iP]), type: "材料", name: "", unit: "", stock: {}, open: 0, openCount: 0, nextEta: null, orders: [] });
+        if (!seen.has(k)) { seen.add(k); it.orders = []; delete it.summaryOnly; }
+        const reply = iR >= 0 ? dateOf(row[iR]) : null, due = iD >= 0 ? dateOf(row[iD]) : null;
+        it.orders.push({ poNo: iN >= 0 ? str(row[iN]) : "", open, eta: reply || due, answered: !!reply, loc: iLoc >= 0 ? str(row[iLoc]) : "", supplier: iS >= 0 ? str(row[iS]) : "" });
+        histOrders++;
+      }
+    }
+    const locs = new Set(stockCols.map(j => str(header[j])));
+    for (const it of Object.values(items)) {
+      it.orders.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : 1);
+      it.open = it.orders.reduce((s, o) => s + o.open, 0);
+      it.openCount = Math.max(it.openCount, it.orders.length);
+      it.nextEta = (it.orders.find(o => o.eta) || {}).eta || null;
+      it.orders.forEach(o => o.loc && locs.add(o.loc));
+    }
+    return { format: "stock-orders", items, rows: Object.keys(items).length, sheet: main, historySheet: hist || "", historyOrders: histOrders, extracted,
+      stockColumns: stockCols.map(j => str(header[j])), locations: [...locs].sort(),
+      columns: { part: str(header[iPart]), open: hist ? "手配数 − 受入数 (手配残 ○)" : "手配数", eta: hist ? "回答納期, else 手配納期" : "納期回答, else 手配納期" } };
+  }
+
+  /**
    * Check every BOM line: factory stock, then PRONES warehouse stock, then open purchase orders.
    * bom:   [ { partNo, companyPn, description, category, qty (per harness), unit, leadTimeDays } ]
    * data:  { stock: parseStockTable().items | null,                       factory stock (at the shop: ready today)
@@ -782,16 +871,25 @@
       const conv = (q, u) => { const f = unitFactor(u, l.unit); if (f === null) { units.push(u); return q || 0; } return q ? Math.round(q * f * 1000) / 1000 : 0; };
       const si = sk ? stockInfo[sk] || {} : {};
       const factory = sk ? conv(Number(stock[sk]) || 0, si.unit) : 0;
-      const pStock = pi ? conv(Object.keys(pi.stock).filter(c => !use || use.includes(c)).reduce((s, c) => s + (Number(pi.stock[c]) || 0), 0), pi.unit) : 0;
-      const pOpen = pi ? conv(pi.open, pi.unit) : 0;
+      const pStock = pi ? conv(Object.keys(pi.stock).filter(c => !use || use.includes(c)).reduce((s, c) => s + (Number(pi.stock[c]) || 0), 0), pi.unit || si.unit || "") : 0;
+      // PRONES has no unit: the factory stock's U/M of the same item is used
+      const pUnit = pi ? pi.unit || si.unit || "" : "";
+      const pOpen = pi ? conv(pi.open, pUnit) : 0;
       // purchase orders: the PO list (own ETAs), else the 品目検索 backlog (残数, next delivery 次の納期)
       const pos = [], seenPo = new Set();
       for (const k of l.keys) for (const o of byPart[k] || []) if (!seenPo.has(o)) { seenPo.add(o); pos.push({ poNo: o.poNo, open: o.open, eta: o.eta }); }
-      if (!pos.length && pi && pi.open > 0) pos.push({ poNo: pi.openCount > 1 ? `${pi.openCount} open orders` : "open order", open: pOpen, eta: pi.nextEta, count: pi.openCount });
+      // per-order lines (PRONES 在庫・手配 workbook): only orders delivered into a counted warehouse (same ticks as the
+      // stock); the others are listed as not counted
+      const otherOrders = [];
+      if (!pos.length && pi && Array.isArray(pi.orders)) for (const o of pi.orders) {
+        const line = { poNo: o.poNo, open: conv(o.open, pUnit), eta: o.eta, answered: o.answered, loc: o.loc, supplier: o.supplier, count: pi.summaryOnly ? pi.openCount : 0 };
+        if (!use || !o.loc || use.includes(o.loc)) pos.push(line); else otherOrders.push(line);
+      }
+      else if (!pos.length && pi && pi.open > 0) pos.push({ poNo: pi.openCount > 1 ? `${pi.openCount} open orders` : "open order", open: pOpen, eta: pi.nextEta, count: pi.openCount });
       pos.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : (a.eta || "9999") > (b.eta || "9999") ? 1 : 0);
       const onOrder = pos.reduce((s, o) => s + o.open, 0);
       const r = Object.assign({}, l, { need, stock: factory, stockFound: !!sk, stockId: sk ? si.id || sk : "", stockUnit: si.unit || "", location: si.location || "",
-        unitMismatch: [...new Set(units)], prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
+        unitMismatch: [...new Set(units)], openOrders: pos, otherOrders, prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
         pronesStock: pStock, onOrder, pos: [], used: [], readyDate: null, status: "unknown", shortBy: 0, etaUncertain: false });
       delete r.keys;
       if (need === null) return r;
@@ -847,5 +945,5 @@
   }
 
   return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
-    MATERIAL_COLUMNS, partKey, unitFactor, parseStockTable, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
+    MATERIAL_COLUMNS, partKey, unitFactor, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
