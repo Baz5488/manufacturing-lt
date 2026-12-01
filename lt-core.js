@@ -743,7 +743,8 @@
    * Open orders come from the history sheet (open qty = 手配数 − 受入数, date = 回答納期, else 手配納期, with the warehouse
    * the order is delivered to); without it, from the one order on the 在庫・手配 row. The footer "YYYY/MM/DD HH:MM 抽出"
    * is the data date. -> parsePronesItems() format plus items[k].orders = [ { poNo, open, eta, answered, loc, supplier } ].
-   * The extract lists only parts with S3000 / S4000 stock ≠ 0: a part not in it has no warehouse stock.
+   * The extract lists only parts with S3000 / S4000 stock ≠ 0: a part not in it has no warehouse stock. The extended SQL
+   * (stock_and_orders_for_parts_all.sql) also lists parts with an open S3000 / S4000 order (withOrderParts = true).
    */
   function pronesStockHeader(rows) {
     for (let i = 0; i < Math.min(10, (rows || []).length); i++) {
@@ -810,6 +811,10 @@
         histOrders++;
       }
     }
+    // the extract's own SQL sheet: does it also take parts with open orders but no stock (stock_and_orders_for_parts_all.sql
+    // with the 手配残 condition)? Then a part missing from the file has no open S3000 / S4000 order either.
+    const sqlText = names.filter(n => /sql/i.test(n)).map(n => sheets[n].map(r => (r || []).map(str).join(" ")).join("\n")).join("\n");
+    const withOrderParts = /TB_材料手配残情報[\s\S]{0,200}F_手配完納区分\s*\)?\s*=\s*'0'/.test(sqlText.split(/SELECT\s+'ORD'/i)[0]);
     const locs = new Set(stockCols.map(j => str(header[j])));
     for (const it of Object.values(items)) {
       it.orders.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : 1);
@@ -818,7 +823,7 @@
       it.nextEta = (it.orders.find(o => o.eta) || {}).eta || null;
       it.orders.forEach(o => o.loc && locs.add(o.loc));
     }
-    return { format: "stock-orders", items, rows: Object.keys(items).length, sheet: main, historySheet: hist || "", historyOrders: histOrders, extracted,
+    return { format: "stock-orders", items, rows: Object.keys(items).length, sheet: main, withOrderParts, historySheet: hist || "", historyOrders: histOrders, extracted,
       stockColumns: stockCols.map(j => str(header[j])), locations: [...locs].sort(),
       columns: { part: str(header[iPart]), open: hist ? "手配数 − 受入数 (手配残 ○)" : "手配数", eta: hist ? "回答納期, else 手配納期" : "納期回答, else 手配納期" } };
   }
