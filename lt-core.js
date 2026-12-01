@@ -858,6 +858,8 @@
   }
   /** Invoice number rule: IV + YYMM + A (air) / S (sea) + number, e.g. IV2611A046 = air no. 46 of Nov 2026. */
   function invoiceMode(no) { const m = str(no).toUpperCase().match(/^IV\d{4}([AS])\d+/); return m ? (m[1] === "A" ? "air" : "sea") : null; }
+  /** Forwarder with its own transit time, from BY / VESSEL / AWB text: "kwe" (Kintetsu World Express), else null. */
+  function invoiceCarrier(text) { return /(^|[^A-Z])KWE([^A-Z]|$)|KINTETSU/i.test(str(text)) ? "kwe" : null; }
   function isInvoiceWorkbook(sheets) { return Object.values(sheets || {}).some(r => invoiceLineHeader(r) >= 0); }
   function parseInvoiceWorkbook(sheets, fileName) {
     const names = Object.keys(sheets || {});
@@ -880,8 +882,10 @@
     const sailing = dateOf(val("SAILING ON OR ABOUT")) || date;
     const by = str(val("BY")), vessel = str(val("VESSEL OR")) || str(val("VESSEL / AWB NO."));
     // air / sea: the invoice number (IV2611A046 = air, IV2612S001 = sea), else a courier / air named in BY / VESSEL
-    const mode = invoiceMode(invoiceNo) || invoiceMode(fileName) || (/(fdx|fedex|dhl|ups|ems|awb|\bair\b|h\/c|hand ?carry)/i.test(by + " " + vessel + " " + str(val("AWB NO."))) ? "air" : "sea");
-    return { invoiceNo, date, sailing, by, vessel, mode, sheet: attached, lines };
+    const awb = str(val("AWB NO."));
+    // forwarders with their own transit time (KWE = Kintetsu World Express) come first, then the invoice number
+    const mode = invoiceCarrier(by + " " + vessel + " " + awb) || invoiceMode(invoiceNo) || invoiceMode(fileName) || invoiceMode(fileName) || (/(fdx|fedex|dhl|ups|ems|awb|\bair\b|h\/c|hand ?carry)/i.test(by + " " + vessel + " " + str(val("AWB NO."))) ? "air" : "sea");
+    return { invoiceNo, date, sailing, by, vessel, awb, mode, sheet: attached, lines };
   }
 
   /**
@@ -1031,5 +1035,5 @@
   }
 
   return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
-    MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, invoiceMode, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
+    MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, invoiceMode, invoiceCarrier, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
