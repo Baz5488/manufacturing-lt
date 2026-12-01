@@ -261,3 +261,25 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - History and CSV export get a **Materials** column (Ready / Late Nd / Order N part(s) / Blocked …).
 - Analyzer results now pass each BOM line's `unit` (and `lead_time_days` when present) to the Planner.
 - Core: `LTCore.parsePronesItems(rows)`, `LTCore.parseOrdersTable(rows)`, `LTCore.parseStockTable(rows)`, `LTCore.checkMaterials(bom, { prones, pronesUse, orders, stock, transitDays }, { qty, needBy, today })`.
+
+## V3.19 update — PRONES S3000_S4000 在庫・手配 extract (replaces 品目検索)
+- The PRONES slot in **Master Data → Material Readiness** now takes the extract **S3000_S4000 在庫・手配 (.xlsx)**, uploaded by hand. The 品目検索 paste box is removed.
+  - **在庫・手配** sheet: S3000 / S4000 stock per part (PART NO.).
+  - **手配履歴(2025年以降)** sheet: every order. An order counts as open when 手配残 is ○.
+    - Open qty = 手配数 − 受入数, so partly received orders count only what is still to come.
+    - Date = 回答納期, else 手配納期. Dates without a supplier reply are marked * in the result.
+    - Each order keeps its 在庫場所 (where it is delivered).
+  - Without the history sheet, only the one order shown on the 在庫・手配 row is known, and the result says so.
+  - The footer "YYYY/MM/DD HH:MM 抽出" is shown as the data date.
+- The check order is unchanged:
+  1. factory stock;
+  2. warehouse S3000 + S4000 (+ transit days);
+  3. open orders, **only those delivered into S3000 / S4000**.
+- Orders into other warehouses (S5000, S6000, S0700 …) are listed as *not counted* in one line per part. Tick a warehouse under **Warehouses counted** to use its orders.
+- The current extract SQL takes only parts with S3000 / S4000 stock ≠ 0. A part that is neither at the factory nor in the extract shows **No warehouse stock — order**, and its open orders are unknown.
+- The extended SQL (`stock_and_orders_for_parts_all.sql`, kept outside this repo) also takes parts with an open order (`F_手配完納区分 = '0'`) into S3000 / S4000, even with no stock. The Planner reads the workbook's **SQL** sheet to tell which version made the file:
+  - extended version: a missing part has no stock *and* no open S3000 / S4000 order;
+  - current version: Master Data says that parts with only orders are not in the file.
+- PRONES has no units: the factory stock's U/M of the same item is used for unit conversion.
+- Export CSV lists every order with its warehouse, qty and date, and marks uncounted ones.
+- Core: `LTCore.parsePronesStockWorkbook(sheets)`, `LTCore.isPronesStockWorkbook(sheets)`. The 品目検索 and PO-list readers are kept in `lt-core.js`.
