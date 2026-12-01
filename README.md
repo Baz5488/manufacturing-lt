@@ -234,6 +234,7 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
   - **On order — no date**
   - **Not enough — order**. If the BOM line has a purchase LT (`leadTimeDays`), the arrival is estimated as today + LT + transit.
   - **Not in PRONES data**
+  - **Length needed — check by hand** (the BOM unit cannot be compared with stock, e.g. wire in Pcs)
   - **No BOM qty**
 - **残件数 > 1**: PRONES 品目検索 shows only the next delivery date (次の納期). When a part needs more than one of several open orders, its date is marked *next delivery only*, because the later deliveries may come after it.
 - When the last part arrives after the needed date, the **ETD moves by the same number of days** (*ETD with materials*):
@@ -253,7 +254,7 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
     - Inactive rows are skipped.
     - A leading **"+"** on an Item ID is ignored. "+03.00699" and "03.00699" are the same part, and their quantities are added up.
     - Each part's location(s) are shown in the result and the CSV.
-  - **Units**: stock is converted into the BOM unit when both are the same kind (Mtr ↔ mm ↔ cm, Gr ↔ Kg, Ml ↔ L). A unit that cannot be converted (e.g. BOM Pcs vs stock Mtr) is flagged on the part and in the summary.
+  - **Units**: stock is converted into the BOM unit when both are the same kind (Mtr ↔ mm ↔ cm, Gr ↔ Kg, Ml ↔ L). A unit that cannot be converted is **not judged**: the part shows **Length needed — check by hand**, with the stock in its own unit. It is left out of the material-ready date, and the result says how many parts need a hand check. Example: a wire the Analyzer gives as Pcs while stock is in Mtr. The Analyzer does not yet give wire lengths in m / mm for every drawing.
 - Part numbers are compared without a leading "+", case, spaces, hyphens, dots or slashes ("2208360-3" = "22083603"). Data is saved in this browser only; the box shows how old it is.
 - Stock is not reserved: parts already promised to other orders are not subtracted.
 - History and CSV export get a **Materials** column (Ready / Late Nd / Order N part(s) / Blocked …).

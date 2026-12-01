@@ -643,8 +643,8 @@ function renderMaterialData(){
  $("pronesUse").innerHTML=cols.length?cols.map(c=>`<label class="check"><input type="checkbox" data-use="${esc(c)}" ${use.includes(c)?"checked":""}> ${esc(c)}</label>`).join(""):'<span class="muted">Load the PRONES 品目検索 list first.</span>';
  $("pronesUse").querySelectorAll("input").forEach(x=>x.onchange=()=>{try{localStorage.setItem(MATKEY.use,JSON.stringify([...$("pronesUse").querySelectorAll("input:checked")].map(i=>i.dataset.use)))}catch(e){}});
 }
-const MAT_STATUS={stock:["Factory stock","ok"],prones:["Warehouse stock","ok"],ordered:["On order — in time","ok"],late:["Late","bad"],short:["Not enough — order","bad"],"no-eta":["On order — no date","bad"],"not-found":["Not in PRONES data","bad"],unknown:["No BOM qty","warn"]};
-const MAT_ORDER=["not-found","no-eta","short","late","unknown","ordered","prones","stock"];
+const MAT_STATUS={stock:["Factory stock","ok"],prones:["Warehouse stock","ok"],ordered:["On order — in time","ok"],late:["Late","bad"],short:["Not enough — order","bad"],"no-eta":["On order — no date","bad"],"not-found":["Not in PRONES data","bad"],unit:["Length needed — check by hand","warn"],unknown:["No BOM qty","warn"]};
+const MAT_ORDER=["not-found","no-eta","short","late","unit","unknown","ordered","prones","stock"];
 function checkMaterialReadiness(r){
  const box=$("materialBox"),fd=d=>formatDate(new Date(d+"T00:00:00")),today=localISODate(new Date());
  const bom=importSource&&importSource.bom||[];
@@ -658,10 +658,10 @@ function checkMaterialReadiness(r){
  const c=m.counts,ref=m.readyDate||m.latestKnown;
  const etd=m.delayDays?LTCore.addDays(r.etd,m.delayDays):r.etd;
  r.material={status:m.status,delayDays:m.delayDays,etd:m.delayDays&&!r.backward?etd:null,
-  note:m.status==="ready"?"Ready":m.status==="blocked"?`Blocked: ${m.blocked} part(s)`:m.status==="late"?`Late ${m.delayDays}d`:m.status==="action"?`Order ${m.toOrder} part(s)`:`Check ${c.unknown} part(s)`};
+  note:m.status==="ready"?"Ready":m.status==="blocked"?`Blocked: ${m.blocked} part(s)`:m.status==="late"?`Late ${m.delayDays}d`:m.status==="action"?`Order ${m.toOrder} part(s)`:`Check ${c.unknown+c.unit} part(s)`};
  let head;
  if(m.status==="ready")head=`<div class="yes">✓ All ${m.lines.length} part(s) are at the factory or arrive by ${fd(needBy)}.</div>`;
- else if(m.status==="check")head=`<div style="color:var(--amber);font-weight:700">⚠️ ${c.unknown} part(s) have no quantity in the BOM — check them by hand. The others arrive by ${fd(needBy)}.</div>`;
+ else if(m.status==="check")head=`<div style="color:var(--amber);font-weight:700">⚠️ ${[c.unit?`${c.unit} part(s) come from the Analyzer in a unit that cannot be compared with stock (e.g. wire in Pcs, stock in Mtr)`:"",c.unknown?`${c.unknown} part(s) have no quantity in the BOM`:""].filter(Boolean).join("; ")} — check them by hand. The others arrive by ${fd(needBy)}.</div>`;
  else if(m.status==="action")head=`<div style="color:var(--amber);font-weight:700">⚠️ ${m.toOrder} part(s) are not in stock or on order — order them now. With their purchase LT they still arrive by ${fd(needBy)}.</div>`;
  else{
   const why=[c["not-found"]?`${c["not-found"]} not in the PRONES data (search and paste them)`:"",c["no-eta"]?`${c["no-eta"]} on order without a delivery date`:"",c.short-m.toOrder?`${c.short-m.toOrder} not enough and not ordered`:"",c.late?`${c.late} arriving after ${fd(needBy)}`:"",m.toOrder?`${m.toOrder} still to order`:""].filter(Boolean).join(", ");
@@ -671,7 +671,7 @@ function checkMaterialReadiness(r){
      :r.rocket?`<div class="no">🚀 The Rocket search starts ${m.delayDays} day(s) later.${LTCore.addDays(r.rocket.floor,m.delayDays)>r.rocket.deadline?" The Rocket ETD cannot be met unless the late parts are expedited.":""}</div>`
      :`<div>ETD with materials${m.readyDate?"":" (at least)"}: <b>${fd(etd)}</b> <span class="muted">(formula ETD ${fd(r.etd)} + ${m.delayDays} days)</span></div>`):"");
  }
- if(m.unitIssues)head+=`<p style="color:var(--amber);margin:6px 0 0;font-weight:700">⚠️ ${m.unitIssues} part(s) have a BOM unit that cannot be converted to the stock unit (e.g. Pcs vs Mtr) — their quantities were compared as they are; check them.</p>`;
+ if(c.unit&&m.status!=="check")head+=`<p style="color:var(--amber);margin:6px 0 0;font-weight:700">⚠️ Also ${c.unit} part(s) in a unit that cannot be compared with stock (e.g. wire in Pcs, stock in Mtr) — not in the material-ready date; check them by hand.</p>`;
  if(m.uncertain)head+=`<p class="muted" style="margin:6px 0 0">⚠️ ${m.uncertain} part(s) need more than the next delivery of several open orders (残件数 &gt; 1): PRONES shows only the next date (次の納期), so the later deliveries may arrive after the date shown.</p>`;
  const lines=m.lines.slice().sort((a,b)=>MAT_ORDER.indexOf(a.status)-MAT_ORDER.indexOf(b.status));
  const pStockCell=l=>{if(!l.prones)return m.hasProNES?'<span class="muted">—</span>':"";const st=l.prones.stock,ks=Object.keys(st).filter(k=>st[k]);
@@ -681,11 +681,11 @@ function checkMaterialReadiness(r){
   const poCell=pos.map(p=>`${esc(p.poNo||"PO")}: ${fmtQty(p.open)}${p.eta?" · "+fd(p.eta):" · no date"}`).join("<br>");
   return `<tr><td><b>${esc(l.companyPn||l.partNo)}</b>${l.companyPn&&l.partNo&&l.partNo!==l.companyPn?`<div class="muted">${esc(l.partNo)}</div>`:""}<div class="muted">${esc(l.description)}</div></td>
    <td class="right">${l.need===null?"—":fmtQty(l.need)+u}${l.need!==null?`<div class="muted">${fmtQty(l.perUnit)} × ${r.qty}</div>`:""}</td>
-   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
+   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock)+(l.status==="unit"&&l.stockUnit?" "+esc(l.stockUnit):""):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
    ${m.hasProNES?`<td class="right">${pStockCell(l)}</td>`:""}
    <td>${poCell||'<span class="muted">—</span>'}</td>
    <td>${l.readyDate?fd(l.readyDate)+(l.estimated?`<div class="muted">est. ${l.leadTimeDays}d purchase LT</div>`:"")+(l.etaUncertain?'<div class="muted">next delivery only</div>':""):"—"}</td>
-   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.unitMismatch.length?`<div style="color:var(--amber);font-size:12px">⚠️ unit: BOM ${esc(l.unit||"?")} vs stock ${l.unitMismatch.map(esc).join(", ")} — check</div>`:""}</td></tr>`};
+   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.unitMismatch.length?`<div class="muted">BOM ${esc(l.unit||"?")}, stock in ${l.unitMismatch.map(esc).join(", ")}</div>`:""}</td></tr>`};
  const okSt=["stock","prones","ordered"],bad=lines.filter(l=>!okSt.includes(l.status)),good=lines.filter(l=>okSt.includes(l.status));
  const thead=`<thead><tr><th>Part</th><th class="right">Need</th>${m.hasStock?'<th class="right">Factory</th>':""}${m.hasProNES?'<th class="right">Warehouse (PRONES)</th>':""}<th>Open orders</th><th>Ready</th><th></th></tr></thead>`;
  const data=[o?`PRONES: ${esc(o.file)} (${materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");

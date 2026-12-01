@@ -746,7 +746,8 @@
    * next delivery date of the 残数 is known: when several orders are open (残件数 > 1) the date is flagged as uncertain.
    * status per line: "stock" (factory stock) | "prones" (PRONES stock, shipped to the factory, in time) | "ordered" (open
    *   orders, in time) | "late" (ready after needBy) | "short" (all sources not enough) | "no-eta" (needed order has no
-   *   date) | "not-found" (not in the loaded PRONES list) | "unknown" (no BOM qty)
+   *   date) | "not-found" (not in the loaded PRONES list) | "unit" (BOM unit not convertible to the stock unit, e.g. a
+   *   wire in Pcs vs stock in Mtr: checked by hand, not in the ready date) | "unknown" (no BOM qty)
    * Summary: readyDate = latest line ready date (null when a line has no date; latestKnown = latest of the dated lines),
    * delayDays = (readyDate or latestKnown) − needBy, ≥ 0. Overall status: "ready" | "check" | "action" | "late" | "blocked"
    * | "no-data" (nothing loaded) | "no-bom".
@@ -793,6 +794,9 @@
         pronesStock: pStock, onOrder, pos: [], used: [], readyDate: null, status: "unknown", shortBy: 0, etaUncertain: false });
       delete r.keys;
       if (need === null) return r;
+      // BOM unit not convertible to the stock unit (e.g. a wire as "3 Pcs" while stock is in Mtr, until the Analyzer gives
+      // lengths for every drawing): no decision, a person checks it ("unit")
+      if (r.unitMismatch.length) { r.status = "unit"; return r; }
       // sources in order: factory stock (today), PRONES stock (today + transit), purchase orders (ETA + transit)
       const sources = [{ kind: "stock", qty: factory, date: today }, { kind: "prones", qty: pStock, date: later(today, transit) }]
         .concat(pos.map(o => ({ kind: "ordered", qty: o.open, date: o.eta ? later(o.eta < today ? today : o.eta, transit) : null, po: o })));
@@ -820,9 +824,9 @@
       return r;
     });
     const unitIssues = out.filter(r => r.unitMismatch.length).length;
-    const counts = { stock: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unknown: 0 };
+    const counts = { stock: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unit: 0, unknown: 0 };
     out.forEach(r => counts[r.status]++);
-    const dated = out.filter(r => r.status !== "unknown");
+    const dated = out.filter(r => r.status !== "unknown" && r.status !== "unit");
     const undated = dated.some(r => !r.readyDate);
     const readyDate = !dated.length || undated ? null : dated.reduce((m, r) => (r.readyDate > m ? r.readyDate : m), today || dated[0].readyDate);
     // with undated lines the date is only a lower bound: latestKnown / delayDays say "at least"
@@ -834,7 +838,7 @@
     // blocked: a line has no ready date (short without a purchase LT, an order without a date, not in the PRONES list);
     // late: ready after needBy; action: parts still to be ordered but in time; check: lines without a BOM quantity
     return {
-      status: !out.length ? "no-bom" : !stock && !prones && !orders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown ? "check" : "ready",
+      status: !out.length ? "no-bom" : !stock && !prones && !orders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown || counts.unit ? "check" : "ready",
       toOrder, blocked, unitIssues, transitDays: transit, uncertain: out.filter(r => r.etaUncertain).length,
       hasStock: !!stock, hasProNES: !!prones, hasOrders: !!orders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
     };
