@@ -10,10 +10,10 @@
 <title>PROTO CONTROL · Planner</title>
 <style>
 :root{--bg:#f1f5f9;--card:#fff;--text:#0f172a;--muted:#64748b;--line:#e2e8f0;--blue:#2563eb;--blue2:#1d4ed8;--green:#166534;--greenbg:#dcfce7;--amber:#92400e;--amberbg:#fef3c7;--red:#991b1b;--redbg:#fee2e2}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px Arial,Helvetica,sans-serif}.wrap{max-width:1100px;margin:auto;padding:16px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px Arial,Helvetica,sans-serif}.wrap{max-width:1400px;margin:auto;padding:16px}
 header{background:#0f172a;color:#fff;border-radius:18px;padding:22px;margin-bottom:14px}header h1{margin:0 0 5px;font-size:25px}header p{margin:0;color:#cbd5e1}
 nav{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px}.tab{border:1px solid var(--line);background:#fff;color:#334155;padding:10px 15px;border-radius:10px;font-weight:700;cursor:pointer}.tab.active{background:var(--blue);color:#fff;border-color:var(--blue)}
-.panel{display:none}.panel.active{display:block}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.full{grid-column:1/-1}.card{background:#fff;border:1px solid var(--line);border-radius:15px;padding:18px;box-shadow:0 2px 9px #0f172a0b}.card h2{margin:0 0 15px;font-size:18px}
+.panel{display:none}.panel.active{display:block}.grid.top{grid-template-columns:minmax(0,5fr) minmax(0,7fr);align-items:start}.col{display:flex;flex-direction:column;gap:14px;min-width:0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.full{grid-column:1/-1}.card{background:#fff;border:1px solid var(--line);border-radius:15px;padding:18px;box-shadow:0 2px 9px #0f172a0b}.card h2{margin:0 0 15px;font-size:18px}
 label{font-weight:700;font-size:13px;display:block;margin-bottom:7px}.field{margin-bottom:15px}input,select{width:100%;padding:11px;border:1px solid #cbd5e1;border-radius:9px;font-size:15px;background:#fff}button{border:0;border-radius:9px;padding:11px 15px;font-weight:700;cursor:pointer}.primary{background:var(--blue);color:#fff;width:100%;font-size:15px;padding:13px}.primary:hover{background:var(--blue2)}.secondary{background:#e2e8f0;color:#0f172a}.danger{background:var(--redbg);color:var(--red)}
 .checks{display:grid;grid-template-columns:1fr 1fr;gap:8px}.check{border:1px solid var(--line);border-radius:9px;padding:9px;display:flex;gap:7px;align-items:center}.check input{width:auto}
 .info-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.mini{background:#f8fafc;border-radius:9px;padding:9px}.mini small{display:block;color:var(--muted)}.mini b{display:block;margin-top:3px}
@@ -22,7 +22,7 @@ label{font-weight:700;font-size:13px;display:block;margin-bottom:7px}.field{marg
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.actions button{flex:0 0 auto}.muted{color:var(--muted);font-size:12px}
 .form-row{display:grid;grid-template-columns:1fr 1fr;gap:9px}.master-table input{padding:7px;font-size:13px}.master-table select{padding:7px;font-size:13px}
 .empty{text-align:center;color:var(--muted);padding:25px}.footer{text-align:center;color:var(--muted);padding:18px;font-size:12px}
-@media(max-width:750px){.grid,.form-row,.info-grid{grid-template-columns:1fr}.full{grid-column:auto}.checks{grid-template-columns:1fr}.wrap{padding:10px}header{padding:18px}.big{font-size:34px}table{font-size:12px}}
+@media(max-width:750px){.grid,.form-row,.info-grid{grid-template-columns:1fr}.grid.top{grid-template-columns:minmax(0,1fr)}.grid.top>.card{min-width:0}.full{grid-column:auto}.checks{grid-template-columns:1fr}.wrap{padding:10px}header{padding:18px}.big{font-size:34px}table{font-size:12px}}
 
 .back-to-top{
   display:inline-flex;
@@ -64,7 +64,8 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 </nav>
 
 <section id="calculator" class="panel active">
-<div class="grid">
+<div class="grid top">
+<div class="col">
 <div class="card">
 <h2>Calculation Inputs</h2>
 <div class="actions"><button class="secondary" id="importInputBtn">Load BOM Analyzer result / JSON</button><input id="importInput" type="file" accept=".json,.xlsx" style="display:none"></div>
@@ -89,7 +90,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 </div>
 
 <div class="card">
-<h2>Calculation Result</h2>
+<h2>Lead Time</h2>
 <div class="hero"><div class="big" id="totalDays">—</div><div class="sub" id="totalWeeks">Enter inputs and calculate</div></div>
 <table>
 <tr><td>Base LT</td><td class="right" id="baseLT">—</td></tr>
@@ -102,11 +103,17 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <tr><th>Total Manufacturing LT</th><th class="right" id="sumLT">—</th></tr>
 </table>
 <div id="dateBox" class="notice good" style="display:none;text-align:center"><div id="etdLabel">Estimated ETD</div><strong id="etd" style="font-size:22px"></strong></div>
-<div id="materialBox"></div>
-<div id="pastBox"></div>
-<div id="capacityBox"></div>
-<div id="bookingNotice"></div>
 <div id="resultNotice"></div>
+</div>
+</div>
+
+<div class="card">
+<h2>Materials &amp; Capacity</h2>
+<p class="muted" id="checksEmpty">Calculate to check the materials (factory stock, in transit, PRONES) and the production capacity.</p>
+<div id="materialBox"></div>
+<div id="capacityBox"></div>
+<div id="pastBox"></div>
+<div id="bookingNotice"></div>
 </div>
 </div>
 </section>
@@ -234,10 +241,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.23 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.24 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.23"></script>
+<script src="lt-core.js?v=3.24"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -323,7 +330,7 @@ function readInputs(){
   specials:[...document.querySelectorAll("#specials input:checked")].map(x=>master.specials[Number(x.dataset.i)][0]),repeat:$("repeatOrder").checked};
 }
 function calculate(){
- $("inputNotice").innerHTML="";$("resultNotice").innerHTML="";$("bookingNotice").innerHTML="";$('dateBox').style.display="none";$("capacityBox").innerHTML="";$("pastBox").innerHTML="";$("materialBox").innerHTML="";capacityRun++;
+ $("inputNotice").innerHTML="";$("resultNotice").innerHTML="";$("bookingNotice").innerHTML="";$('dateBox').style.display="none";$("capacityBox").innerHTML="";$("pastBox").innerHTML="";$("materialBox").innerHTML="";$("checksEmpty").style.display="none";capacityRun++;
  const backward=$("planMode").value==="backward",today=localISODate(new Date()),inputs=readInputs();
  const booking=bookingIntent();
  if(booking&&booking.error)return notice("inputNotice",booking.error,"bad");
