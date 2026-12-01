@@ -499,7 +499,8 @@
 
     src.bom = (r.bom || []).filter(b => str(b.part_number) || str(b.description)).map(b => ({
       partNo: str(b.part_number), companyPn: str(b.company_pn), description: str(b.description) || str(b.specification),
-      category: str(b.category), qty: Number.isFinite(Number(b.quantity)) && str(b.quantity) !== "" ? Number(b.quantity) : null
+      category: str(b.category), qty: Number.isFinite(Number(b.quantity)) && str(b.quantity) !== "" ? Number(b.quantity) : null,
+      unit: str(b.unit), leadTimeDays: Number.isFinite(Number(b.lead_time_days)) && str(b.lead_time_days) !== "" ? Number(b.lead_time_days) : undefined
     }));
     src.notes = notes;
     return payload;
@@ -542,5 +543,309 @@
     return { title_block: tb, bom, notes };
   }
 
-  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays };
+  // ---------- Material readiness: BOM (Analyzer) vs factory stock and PRONES purchase orders ----------
+  // Column names are matched after lower-casing and removing spaces / punctuation; the first alias found wins.
+  const MATERIAL_COLUMNS = {
+    part: ["companypn", "companypartno", "companypartnumber", "itemid", "itemcode", "itemno", "materialcode", "materialno", "kodebarang", "kodematerial",
+      "partno", "partnumber", "nopart", "partcode", "material", "item", "品番", "部品番号", "社内品番"],
+    stockQty: ["freestock", "availableqty", "available", "freeqty", "stockqty", "stock", "onhand", "onhandqty", "stok", "qtystok", "在庫数", "在庫", "qty", "quantity", "jumlah"],
+    openQty: ["openqty", "remainingqty", "remaining", "balanceqty", "balance", "outstandingqty", "outstanding", "backorder", "sisa", "残数", "未入荷数"],
+    orderQty: ["orderqty", "poqty", "orderedqty", "ordered", "qtyorder", "qtypo", "発注数", "qty", "quantity", "jumlah"],
+    receivedQty: ["receivedqty", "received", "receiptqty", "qtyreceived", "diterima", "入荷数", "入荷済"],
+    eta: ["eta", "etadate", "arrivaldate", "arrival", "deliverydate", "duedate", "promiseddate", "confirmeddate", "requestdate", "tanggaldatang", "tgldatang", "tanggalkirim", "納期", "入荷予定日", "date"],
+    poNo: ["prones", "pronesno", "pono", "ponumber", "po", "orderno", "ordernumber", "nopo", "注文番号", "発注番号"],
+    status: ["status", "postatus", "状態"],
+    unit: ["um", "uom", "unit", "units", "satuan", "単位"],
+    location: ["location", "loc", "lokasi", "rack", "棚番", "保管場所"]
+  };
+  const CLOSED_STATUS = /(closed|complete|completed|cancel|cancelled|canceled|received|done|selesai|batal|完了|取消)/i;
+  const colKey = v => str(v).toLowerCase().replace(/[\s_\-.\/#:()]+/g, "");
+  /** Part numbers are compared without a leading "+" (factory stock marks some items with it), case, spaces, hyphens, dots and slashes. */
+  function partKey(v) { return str(v).toUpperCase().replace(/^\s*\+/, "").replace(/[\s\-_.\/]+/g, ""); }
+
+  function findColumns(header, fields) {
+    const keys = header.map(colKey), cols = {}, used = new Set();
+    for (const f of fields) {
+      for (const a of MATERIAL_COLUMNS[f]) {
+        const i = keys.findIndex((k, j) => k === a && !used.has(j));
+        if (i >= 0) { cols[f] = i; used.add(i); break; }
+      }
+    }
+    // other part-number-like columns are indexed too (company PN and maker PN are often both present)
+    cols.otherParts = keys.map((k, j) => j).filter(j => j !== cols.part && !used.has(j) && MATERIAL_COLUMNS.part.includes(keys[j]));
+    return cols;
+  }
+  /** Header row = first of the first 15 rows with a part-number column and a needed quantity column. */
+  function tableHeader(rows, needAny) {
+    for (let i = 0; i < Math.min(15, rows.length); i++) {
+      const keys = (rows[i] || []).map(colKey);
+      if (keys.some(k => MATERIAL_COLUMNS.part.includes(k)) && needAny.some(f => keys.some(k => MATERIAL_COLUMNS[f].includes(k)))) return i;
+    }
+    return -1;
+  }
+  function numOf(v) {
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    const s = str(v).replace(/,/g, "");
+    return s !== "" && Number.isFinite(Number(s)) ? Number(s) : null;
+  }
+  /** Date cell -> "YYYY-MM-DD": ISO / "2026/12/05" / "05-12-2026" (day first) / "05 Dec 2026" / Excel serial number / Date. */
+  function dateOf(v) {
+    if (v instanceof Date && !isNaN(v)) return v.toISOString().slice(0, 10);
+    if (typeof v === "number" && v > 20000 && v < 80000) return utcToIso(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000);
+    const s = str(v);
+    let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+    if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+    m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/);
+    if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+    const t = Date.parse(s + " UTC");
+    return s && !isNaN(t) ? utcToIso(t) : null;
+  }
+  function partsOf(row, cols) {
+    return [cols.part].concat(cols.otherParts).filter(j => j !== undefined).map(j => partKey(row[j])).filter(Boolean);
+  }
+
+  /**
+   * Factory stock export (rows as arrays, header row auto-detected) -> { items: { PARTKEY: qty }, info: { PARTKEY: { id, unit,
+   * location } }, rows, printed, columns }. Several rows of the same part (e.g. per location) are added up; inactive rows
+   * are skipped. E.g. the factory "REPORT STOCK VALUE" (title block with "Printed : 01/12/2026 - 11:11:05", then
+   * No | Item ID | Item Name | U/M | Qty | Location | ... | Status). A leading "+" on an Item ID is ignored, so
+   * "+03.00699" and "03.00699" are the same part and their quantities are added up.
+   */
+  function parseStockTable(rows) {
+    const h = tableHeader(rows || [], ["stockQty"]);
+    if (h < 0) throw new Error("No part-number and stock-quantity columns found (e.g. \"Item ID\" / \"Part No\" and \"Qty\" / \"Stock\").");
+    const header = rows[h], cols = findColumns(header, ["part", "stockQty", "unit", "location", "status"]);
+    if (cols.stockQty === undefined) throw new Error("No stock quantity column found.");
+    let printed = null;
+    for (const row of rows.slice(0, h)) for (const c of row || []) {
+      const m = str(c).match(/(?:printed|date|tanggal|日付)\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}[-\/]\d{1,2}[-\/]\d{1,2})/i);
+      if (m && !printed) printed = dateOf(m[1]);
+    }
+    const items = {}, info = {};
+    let count = 0, skipped = 0;
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      const q = numOf(row[cols.stockQty]), keys = partsOf(row, cols);
+      if (q === null || !keys.length) continue;
+      if (cols.status !== undefined && /(inactive|non.?active|tidak aktif|obsolete|廃番)/i.test(str(row[cols.status]))) { skipped++; continue; }
+      count++;
+      const unit = cols.unit !== undefined ? str(row[cols.unit]) : "";
+      const loc = cols.location !== undefined ? str(row[cols.location]).replace(/&amp;(amp;)*/g, "&") : "";
+      // indexed under every part-number column of the row (company PN and maker PN); a BOM line uses the first match
+      for (const k of new Set(keys)) {
+        items[k] = (items[k] || 0) + q;
+        const i = info[k] || (info[k] = { id: str(row[cols.part]), unit, location: "" });
+        if (loc && !i.location.split(", ").includes(loc)) i.location = i.location ? i.location + ", " + loc : loc;
+      }
+    }
+    const name = f => cols[f] !== undefined ? str(header[cols[f]]) : "";
+    return { items, info, rows: count, skipped, printed, columns: { part: name("part"), qty: name("stockQty"), unit: name("unit"), location: name("location") } };
+  }
+
+  // Units: quantities are converted between units of one kind (length, mass, volume); "Pcs" vs "Mtr" cannot be.
+  const UNITS = {
+    pcs: ["pcs", "pc", "pce", "pces", "ea", "each", "個", "本", "ケ", "buah"], set: ["set", "sets", "組"], roll: ["roll", "rolls", "巻"],
+    m: ["m", "mtr", "mtrs", "meter", "metre", "meters", "metres"], mm: ["mm"], cm: ["cm"],
+    g: ["g", "gr", "gram", "grams"], kg: ["kg"], ml: ["ml"], l: ["l", "ltr", "liter", "litre"]
+  };
+  const UNIT_BASE = { m: ["len", 1], mm: ["len", 0.001], cm: ["len", 0.01], g: ["mass", 1], kg: ["mass", 1000], ml: ["vol", 1], l: ["vol", 1000] };
+  function unitOf(u) { const k = str(u).toLowerCase().replace(/\.$/, ""); if (!k) return null; for (const [n, a] of Object.entries(UNITS)) if (a.includes(k)) return n; return k; }
+  /** Factor to turn a quantity in `from` into `to`; 1 when either is unknown or both are the same, null when they cannot be converted. */
+  function unitFactor(from, to) {
+    const a = unitOf(from), b = unitOf(to);
+    if (!a || !b || a === b) return 1;
+    const x = UNIT_BASE[a], y = UNIT_BASE[b];
+    return x && y && x[0] === y[0] ? x[1] / y[1] : null;
+  }
+
+  /**
+   * PRONES purchase-order export -> { orders: [ { part, keys, poNo, open, eta } ], rows, columns }.
+   * Open qty = the open/remaining column, else ordered − received, else ordered. Closed / cancelled rows are skipped.
+   */
+  function parseOrdersTable(rows) {
+    const h = tableHeader(rows || [], ["openQty", "orderQty"]);
+    if (h < 0) throw new Error("No part-number and order-quantity columns found (e.g. \"Part No\" and \"Order Qty\" / \"Remaining\").");
+    const header = rows[h], cols = findColumns(header, ["part", "openQty", "receivedQty", "orderQty", "eta", "poNo", "status"]);
+    if (cols.openQty === undefined && cols.orderQty === undefined) throw new Error("No order / open quantity column found.");
+    const orders = [];
+    let skipped = 0;
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      const keys = partsOf(row, cols);
+      if (!keys.length) continue;
+      if (cols.status !== undefined && CLOSED_STATUS.test(str(row[cols.status]))) { skipped++; continue; }
+      let open = cols.openQty !== undefined ? numOf(row[cols.openQty]) : null;
+      if (open === null && cols.orderQty !== undefined) {
+        const ord = numOf(row[cols.orderQty]);
+        if (ord !== null) open = ord - (cols.receivedQty !== undefined ? numOf(row[cols.receivedQty]) || 0 : 0);
+      }
+      if (open === null || open <= 0) { skipped++; continue; }
+      orders.push({ part: keys[0], keys, poNo: cols.poNo !== undefined ? str(row[cols.poNo]) : "", open, eta: cols.eta !== undefined ? dateOf(row[cols.eta]) : null });
+    }
+    const name = f => cols[f] !== undefined ? str(header[cols[f]]) : "";
+    return { orders, rows: orders.length, skipped, columns: { part: name("part"), open: name("openQty") || (name("orderQty") + (name("receivedQty") ? " − " + name("receivedQty") : "")), eta: name("eta"), poNo: name("poNo"), status: name("status") } };
+  }
+
+  /**
+   * PRONES 品目検索 list (one row per item): 品番 | 名称 | 仕入先 | S3000 | S4000 | 他在庫 | 残件数 | 残数 | 次の納期 | 登録日.
+   * Warehouse stock columns = "S" + digits (S3000, S4000 ...) and 他在庫 / 在庫; open orders = 残数 (qty) and 残件数 (number of
+   * open orders), the earliest of them arrives on 次の納期. The 品番 cell may start with the 材料 / 製品 badge.
+   * -> { format: "items", items: { PARTKEY: { partNo, type, name, unit, stock: { S3000: 12, ... }, open, openCount, nextEta } },
+   *      stockColumns: ["S3000", "S4000", "他在庫"], rows }
+   */
+  const PRONES_STOCK_COL = k => /^s\d{3,5}$/.test(k) || ["他在庫", "在庫", "在庫数", "倉庫在庫"].includes(k);
+  const PRONES_OPEN = ["残数", "発注残", "注文残", "手配残", "注残", "openqty", "remaining"];
+  const PRONES_COUNT = ["残件数", "件数"];
+  const PRONES_ETA = ["次の納期", "次回納期", "納期", "nexteta", "eta"];
+  function isPronesItemList(rows) { return pronesHeader(rows) >= 0; }
+  function pronesHeader(rows) {
+    for (let i = 0; i < Math.min(15, (rows || []).length); i++) {
+      const keys = (rows[i] || []).map(colKey);
+      if (keys.includes("品番") && (keys.some(PRONES_STOCK_COL) || keys.some(k => PRONES_OPEN.includes(k)))) return i;
+    }
+    return -1;
+  }
+  function parsePronesItems(rows) {
+    const h = pronesHeader(rows);
+    if (h < 0) throw new Error("Not a PRONES 品目検索 list (no 品番 with S3000 / S4000 / 他在庫 / 残数 columns).");
+    const header = rows[h], keys = header.map(colKey);
+    const col = list => { for (const a of list) { const i = keys.indexOf(a); if (i >= 0) return i; } return -1; };
+    const iPart = keys.indexOf("品番"), iName = keys.findIndex(k => k.startsWith("名称")), iSup = keys.findIndex(k => k.startsWith("仕入先"));
+    const iOpen = col(PRONES_OPEN), iCount = col(PRONES_COUNT), iEta = col(PRONES_ETA), iType = col(["区分", "種別", "type"]);
+    const stockCols = keys.map((k, j) => j).filter(j => PRONES_STOCK_COL(keys[j]));
+    const items = {};
+    let count = 0;
+    for (const row of rows.slice(h + 1)) {
+      if (!row) continue;
+      let raw = str(row[iPart]), type = iType >= 0 ? str(row[iType]) : "";
+      const badge = raw.match(/^(材料|製品)\s*/);
+      if (badge) { type = badge[1]; raw = raw.slice(badge[0].length); }
+      const k = partKey(raw);
+      if (!k) continue;
+      count++;
+      const stock = {};
+      for (const j of stockCols) { const q = numOf(row[j]); if (q !== null) stock[str(header[j])] = q; }
+      const unit = iSup >= 0 ? (str(row[iSup]).match(/単位\s*([^\s]+)/) || [])[1] || "" : "";
+      items[k] = { partNo: raw, type, name: iName >= 0 ? str(row[iName]) : "", unit, stock,
+        open: iOpen >= 0 ? numOf(row[iOpen]) || 0 : 0, openCount: iCount >= 0 ? numOf(row[iCount]) || 0 : 0,
+        nextEta: iEta >= 0 ? dateOf(row[iEta]) : null };
+    }
+    return { format: "items", items, rows: count, stockColumns: stockCols.map(j => str(header[j])),
+      columns: { part: "品番", open: iOpen >= 0 ? str(header[iOpen]) : "", eta: iEta >= 0 ? str(header[iEta]) : "", count: iCount >= 0 ? str(header[iCount]) : "" } };
+  }
+
+  /**
+   * Check every BOM line: factory stock, then PRONES warehouse stock, then open purchase orders.
+   * bom:   [ { partNo, companyPn, description, category, qty (per harness), unit, leadTimeDays } ]
+   * data:  { stock: parseStockTable().items | null,                       factory stock (at the shop: ready today)
+   *          prones: parsePronesItems().items | null, pronesUse: ["S3000", ...] stock columns counted,
+   *          orders: parseOrdersTable().orders | null,                     PO lines with their own ETA (optional)
+   *          transitDays: PRONES warehouse / supplier -> factory days (added to PRONES stock and order dates) }
+   * order: { qty (harnesses), needBy: "YYYY-MM-DD" (materials needed at the shop), today: "YYYY-MM-DD" }
+   * A line is ready on the date the sources used to cover its need have all arrived. With the 品目検索 list only the
+   * next delivery date of the 残数 is known: when several orders are open (残件数 > 1) the date is flagged as uncertain.
+   * status per line: "stock" (factory stock) | "prones" (PRONES stock, shipped to the factory, in time) | "ordered" (open
+   *   orders, in time) | "late" (ready after needBy) | "short" (all sources not enough) | "no-eta" (needed order has no
+   *   date) | "not-found" (not in the loaded PRONES list) | "unknown" (no BOM qty)
+   * A line whose BOM unit cannot be converted to the stock unit (e.g. a wire in Pcs vs stock in Mtr) is checked for
+   * "in stock or not" only (presenceOnly: the first source with any quantity covers it).
+   * Summary: readyDate = latest line ready date (null when a line has no date; latestKnown = latest of the dated lines),
+   * delayDays = (readyDate or latestKnown) − needBy, ≥ 0. Overall status: "ready" | "check" | "action" | "late" | "blocked"
+   * | "no-data" (nothing loaded) | "no-bom".
+   */
+  function checkMaterials(bom, data, order) {
+    const d = data || {}, stock = d.stock || null, stockInfo = d.stockInfo || {}, prones = d.prones || null, orders = Array.isArray(d.orders) ? d.orders : null;
+    const use = Array.isArray(d.pronesUse) ? d.pronesUse : null, transit = Math.max(0, Number(d.transitDays) || 0);
+    const qty = Math.max(1, Number(order && order.qty) || 1), needBy = order && order.needBy, today = (order && order.today) || null;
+    const later = (iso, days) => iso && days ? addDays(iso, days) : iso;
+    const byPart = {};
+    for (const o of orders || []) for (const k of o.keys || [o.part]) (byPart[k] = byPart[k] || []).push(o);
+    // the same part on several BOM lines needs their total
+    const lines = [], seen = {};
+    for (const b of bom || []) {
+      const keys = [partKey(b.companyPn), partKey(b.partNo)].filter(Boolean);
+      if (!keys.length) continue;
+      const per = numOf(b.qty);
+      const id = keys[0];
+      if (seen[id]) { const l = seen[id]; l.perUnit = l.perUnit === null || per === null ? null : l.perUnit + per; l.bomLines++; continue; }
+      const l = { partNo: str(b.partNo), companyPn: str(b.companyPn), description: str(b.description), category: str(b.category), unit: str(b.unit),
+        leadTimeDays: numOf(b.leadTimeDays), keys, perUnit: per, bomLines: 1 };
+      seen[id] = l; lines.push(l);
+    }
+    const out = lines.map(l => {
+      const need = l.perUnit === null ? null : Math.round(l.perUnit * qty * 1000) / 1000;
+      const sk = stock ? l.keys.find(k => k in stock) : null;
+      const pk = prones ? l.keys.find(k => k in prones) : null;
+      const pi = pk ? prones[pk] : null;
+      // stock quantities are converted into the BOM unit (e.g. factory "Mtr" for a BOM line in mm)
+      const units = [];
+      const conv = (q, u) => { const f = unitFactor(u, l.unit); if (f === null) { units.push(u); return q || 0; } return q ? Math.round(q * f * 1000) / 1000 : 0; };
+      const si = sk ? stockInfo[sk] || {} : {};
+      const factory = sk ? conv(Number(stock[sk]) || 0, si.unit) : 0;
+      const pStock = pi ? conv(Object.keys(pi.stock).filter(c => !use || use.includes(c)).reduce((s, c) => s + (Number(pi.stock[c]) || 0), 0), pi.unit) : 0;
+      const pOpen = pi ? conv(pi.open, pi.unit) : 0;
+      // purchase orders: the PO list (own ETAs), else the 品目検索 backlog (残数, next delivery 次の納期)
+      const pos = [], seenPo = new Set();
+      for (const k of l.keys) for (const o of byPart[k] || []) if (!seenPo.has(o)) { seenPo.add(o); pos.push({ poNo: o.poNo, open: o.open, eta: o.eta }); }
+      if (!pos.length && pi && pi.open > 0) pos.push({ poNo: pi.openCount > 1 ? `${pi.openCount} open orders` : "open order", open: pOpen, eta: pi.nextEta, count: pi.openCount });
+      pos.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : (a.eta || "9999") > (b.eta || "9999") ? 1 : 0);
+      const onOrder = pos.reduce((s, o) => s + o.open, 0);
+      const r = Object.assign({}, l, { need, stock: factory, stockFound: !!sk, stockId: sk ? si.id || sk : "", stockUnit: si.unit || "", location: si.location || "",
+        unitMismatch: [...new Set(units)], prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
+        pronesStock: pStock, onOrder, pos: [], used: [], readyDate: null, status: "unknown", shortBy: 0, etaUncertain: false });
+      delete r.keys;
+      if (need === null) return r;
+      // BOM unit not convertible to the stock unit (e.g. a wire as "3 Pcs" while stock is in Mtr, until the Analyzer gives
+      // lengths for every drawing): only "in stock or not" is checked - the first source with any quantity covers it
+      r.presenceOnly = r.unitMismatch.length > 0;
+      const target = r.presenceOnly ? Number.MIN_VALUE : need;
+      // sources in order: factory stock (today), PRONES stock (today + transit), purchase orders (ETA + transit)
+      const sources = [{ kind: "stock", qty: factory, date: today }, { kind: "prones", qty: pStock, date: later(today, transit) }]
+        .concat(pos.map(o => ({ kind: "ordered", qty: o.open, date: o.eta ? later(o.eta < today ? today : o.eta, transit) : null, po: o })));
+      let have = 0, noEta = false;
+      for (const src of sources) {
+        if (have >= target) break;
+        if (!(src.qty > 0)) continue;
+        have += src.qty; r.used.push(src.kind);
+        if (src.po) { r.pos.push(src.po); if (src.po.count > 1 && !r.presenceOnly) r.etaUncertain = true; }
+        if (!src.date) { noEta = true; continue; }
+        if (!r.readyDate || src.date > r.readyDate) r.readyDate = src.date;
+      }
+      if (have < target) {
+        r.shortBy = r.presenceOnly ? 0 : Math.round((need - have) * 1000) / 1000;
+        if (prones && !pi && !sk) { r.status = "not-found"; r.readyDate = null; return r; }
+        r.status = "short";
+        // not ordered yet: the part's purchase LT (from the BOM), if known, gives an estimated date
+        r.readyDate = r.leadTimeDays !== null && today ? later(addDays(today, r.leadTimeDays), transit) : null;
+        r.estimated = r.readyDate !== null;
+        return r;
+      }
+      if (noEta) { r.status = "no-eta"; r.readyDate = null; return r; }
+      const last = r.used[r.used.length - 1];
+      r.status = needBy && r.readyDate > needBy ? "late" : last;
+      return r;
+    });
+    const unitIssues = out.filter(r => r.unitMismatch.length).length;
+    const counts = { stock: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unit: 0, unknown: 0 };
+    out.forEach(r => counts[r.status]++);
+    const dated = out.filter(r => r.status !== "unknown" && r.status !== "unit");
+    const undated = dated.some(r => !r.readyDate);
+    const readyDate = !dated.length || undated ? null : dated.reduce((m, r) => (r.readyDate > m ? r.readyDate : m), today || dated[0].readyDate);
+    // with undated lines the date is only a lower bound: latestKnown / delayDays say "at least"
+    const latestKnown = dated.filter(r => r.readyDate).reduce((m, r) => (!m || r.readyDate > m ? r.readyDate : m), null);
+    const ref = readyDate || latestKnown;
+    const delayDays = ref && needBy && ref > needBy ? Math.round((isoToUTC(ref) - isoToUTC(needBy)) / 86400000) : 0;
+    const toOrder = out.filter(r => r.status === "short" && r.estimated).length;
+    const blocked = counts.short - toOrder + counts["no-eta"] + counts["not-found"];
+    // blocked: a line has no ready date (short without a purchase LT, an order without a date, not in the PRONES list);
+    // late: ready after needBy; action: parts still to be ordered but in time; check: lines without a BOM quantity
+    return {
+      status: !out.length ? "no-bom" : !stock && !prones && !orders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown || counts.unit ? "check" : "ready",
+      toOrder, blocked, unitIssues, transitDays: transit, uncertain: out.filter(r => r.etaUncertain).length,
+      hasStock: !!stock, hasProNES: !!prones, hasOrders: !!orders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
+    };
+  }
+
+  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
+    MATERIAL_COLUMNS, partKey, unitFactor, parseStockTable, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
