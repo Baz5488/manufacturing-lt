@@ -319,3 +319,10 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - **KWE** (Kintetsu World Express) shipments take **10 days** to the factory, editable in Master Data as *KWE days*.
   - An invoice is KWE when its *BY* / *VESSEL* / *AWB* text or its file name contains `KWE` or `KINTETSU`. A real KWE invoice has `BY: A_KWE-NCOO`, `VESSEL OR: KINTETSU WORLD EXPRESS` and `_KWE` in its file name. This check comes before the A / S number rule.
   - KWE shipments show as **✈ KWE** in the In transit column, and the status line counts them separately.
+
+## V3.23 update — keep shipments in transit until they are in the factory stock
+- Before, a shipment was dropped as soon as its arrival date was on or before the factory stock print date. Shipments arriving on a weekend, or not yet booked in, disappeared from both lists. Example: IV2611A046, shipped 26 Nov by air, arrived Sun 29 Nov.
+- **Weekend arrivals** (Saturday / Sunday) move to Monday.
+- **Receiving** (Master Data → Material Readiness, default **2 working days**): a shipment stays *in transit* until arrival + receiving days has passed the factory stock report's print date. Only then is it taken to be in that stock.
+- A shipment that has arrived but is not yet booked shows **arrived — awaiting receipt**, and counts as available today.
+- Core: `LTCore.nextWorkday(iso)`, `LTCore.addWorkdays(iso, n)`.

@@ -80,6 +80,10 @@
     const n = Number(v);
     return Number.isInteger(n) ? n : NaN;
   }
+  /** Saturday / Sunday -> the following Monday (goods are not received at the factory on weekends). */
+  function nextWorkday(iso) { const wd = new Date(iso + "T00:00:00Z").getUTCDay(); return wd === 6 ? addDays(iso, 2) : wd === 0 ? addDays(iso, 1) : iso; }
+  /** iso + n working days (Mon-Fri). */
+  function addWorkdays(iso, n) { let d = nextWorkday(iso); for (let i = 0; i < n; i++) d = nextWorkday(addDays(d, 1)); return d; }
   function addDays(isoDate, days) {
     const [y, mo, d] = isoDate.split("-").map(Number);
     const dt = new Date(Date.UTC(y, mo - 1, d + days));
@@ -965,7 +969,7 @@
       pos.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : (a.eta || "9999") > (b.eta || "9999") ? 1 : 0);
       const onOrder = pos.reduce((s, o) => s + o.open, 0);
       const ships = [], seenT = new Set();
-      for (const k of l.keys) for (const t of byTransit[k] || []) if (!seenT.has(t)) { seenT.add(t); ships.push({ invoiceNo: t.invoiceNo, qty: conv(t.qty, t.unit || si.unit || ""), arrival: t.arrival, mode: t.mode }); }
+      for (const k of l.keys) for (const t of byTransit[k] || []) if (!seenT.has(t)) { seenT.add(t); ships.push({ invoiceNo: t.invoiceNo, qty: conv(t.qty, t.unit || si.unit || ""), arrival: t.arrival, mode: t.mode, awaiting: !!t.awaiting }); }
       ships.sort((a, b) => (a.arrival || "") < (b.arrival || "") ? -1 : 1);
       const inTransit = ships.reduce((s, t) => s + t.qty, 0);
       const r = Object.assign({}, l, { transit: ships, inTransit, transitUsed: [], need, stock: factory, stockFound: !!sk, stockId: sk ? si.id || sk : "", stockUnit: si.unit || "", location: si.location || "",
@@ -1034,6 +1038,6 @@
     };
   }
 
-  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays,
+  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays, nextWorkday, addWorkdays,
     MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, invoiceMode, invoiceCarrier, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
