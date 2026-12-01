@@ -180,8 +180,9 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div class="form-row" style="margin-top:8px">
 <div class="field"><label>Air (FedEx / DHL …) <span class="muted">days to factory</span></label><input id="airDays" type="number" min="0" step="1"></div>
 <div class="field"><label>Sea <span class="muted">days to factory</span></label><input id="seaDays" type="number" min="0" step="1"></div>
+<div class="field"><label>KWE <span class="muted">days to factory (Kintetsu World Express)</span></label><input id="kweDays" type="number" min="0" step="1"></div>
 </div>
-<p class="muted">Pick the invoice folder — e.g. <code>輸出03_インボイス(通関)</code> with its yearly <code>…_AIR_IV_PL</code> / <code>…_SEA_IV_PL</code> folders — or some .xlsx files; invoices shipped in the last 60 days are read: part no. and qty from the attached sheet (AS…), ship date from <i>SAILING ON OR ABOUT</i>. Air or sea comes from the folder name (AIR / SEA), else from <i>BY</i> / <i>VESSEL</i>. Arrival = ship date + air / sea days. A shipment counts as <b>in transit</b> while it arrives after the factory stock report's print date — earlier ones are taken to be in the factory stock. Loading again adds new invoices.</p>
+<p class="muted">Pick the invoice folder — e.g. <code>輸出03_インボイス(通関)</code> with its yearly <code>…_AIR_IV_PL</code> / <code>…_SEA_IV_PL</code> folders — or some .xlsx files; invoices shipped in the last 60 days are read: part no. and qty from the attached sheet (AS…), ship date from <i>SAILING ON OR ABOUT</i>. KWE (Kintetsu World Express) in <i>BY</i> / <i>VESSEL</i> / <i>AWB</i> gets the KWE days; otherwise air or sea comes from the invoice number (IV2611<b>A</b>046 = air, IV2612<b>S</b>001 = sea), else the folder name (AIR / SEA), else <i>BY</i> / <i>VESSEL</i>. Arrival = ship date + air / sea days. A shipment counts as <b>in transit</b> while it arrives after the factory stock report's print date — earlier ones are taken to be in the factory stock. Loading again adds new invoices.</p>
 </div>
 <div class="form-row" style="margin-top:10px">
 <div class="field"><label>Warehouse → factory transit <span class="muted">(days)</span></label><input id="transitDays" type="number" min="0" step="1"><div class="muted">Days to bring parts from S3000 / S4000 to the factory: added to warehouse stock (today + transit) and to 次の納期.</div></div>
@@ -232,10 +233,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.21 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.22 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.21"></script>
+<script src="lt-core.js?v=3.22"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -289,7 +290,7 @@ function init(){
  $("loadInvoiceDirBtn").onclick=()=>$("loadInvoiceDir").click();$("loadInvoiceFilesBtn").onclick=()=>$("loadInvoiceFiles").click();
  $("loadInvoiceDir").onchange=loadInvoices;$("loadInvoiceFiles").onchange=loadInvoices;
  $("clearInvoices").onclick=()=>{try{localStorage.removeItem(MATKEY.invoices)}catch(e){}renderMaterialData()};
- for(const [id,k] of [["airDays","air"],["seaDays","sea"]]){$(id).value=shipDays()[k];$(id).onchange=()=>{const d=shipDays();d[k]=Math.max(0,Math.round(Number($(id).value)||0));try{localStorage.setItem(MATKEY.shipDays,JSON.stringify(d))}catch(e){}$(id).value=d[k];renderMaterialData()}}
+ for(const [id,k] of [["airDays","air"],["seaDays","sea"],["kweDays","kwe"]]){$(id).value=shipDays()[k];$(id).onchange=()=>{const d=shipDays();d[k]=Math.max(0,Math.round(Number($(id).value)||0));try{localStorage.setItem(MATKEY.shipDays,JSON.stringify(d))}catch(e){}$(id).value=d[k];renderMaterialData()}}
  renderAll(); renderHistory(); renderDefaultStatus(); renderMaterialData();
  prefillFromURL();
 }
@@ -607,12 +608,16 @@ function recordBooking(r,capEtd,note){
 const MATKEY={stock:"manufacturing_lt_v2_material_stock",orders:"manufacturing_lt_v2_material_prones",transit:"manufacturing_lt_v2_material_transit",use:"manufacturing_lt_v2_material_prones_use",skip:"manufacturing_lt_v2_material_skip",invoices:"manufacturing_lt_v2_material_invoices",shipDays:"manufacturing_lt_v2_material_ship_days"};
 // ---- in transit: export invoices company -> factory ----
 const INVOICE_WINDOW_DAYS=60;
-function shipDays(){let v=null;try{v=JSON.parse(localStorage.getItem(MATKEY.shipDays))}catch(e){}return Object.assign({air:3,sea:21},v||{})}
-function invoiceArrival(inv){return inv.sailing?LTCore.addDays(inv.sailing,shipDays()[inv.mode==="air"?"air":"sea"]):null}
+function shipDays(){let v=null;try{v=JSON.parse(localStorage.getItem(MATKEY.shipDays))}catch(e){}return Object.assign({air:3,sea:21,kwe:10},v||{})}
+// air / sea from the invoice number first (also for invoices loaded before this rule)
+// KWE (forwarder, own transit time) first, then the invoice number, then what was found when loading
+function invoiceModeOf(inv){return LTCore.invoiceCarrier([inv.by,inv.vessel,inv.awb,inv.file].join(" "))||LTCore.invoiceMode(inv.invoiceNo)||LTCore.invoiceMode(inv.file)||inv.mode}
+function invoiceArrival(inv){const m=invoiceModeOf(inv);return inv.sailing?LTCore.addDays(inv.sailing,shipDays()[m==="air"||m==="kwe"?m:"sea"]):null}
+const MODE_ICON={air:"✈",sea:"🚢",kwe:"✈ KWE"};
 // shipments still on their way: arriving after the factory stock report was printed (earlier ones are in that stock)
 function stockDate(){const s=materialData("stock");return s?(s.printed||String(s.loaded||"").slice(0,10)):localISODate(new Date())}
 function transitShipments(){const d=materialData("invoices");if(!d)return null;const cut=stockDate(),out=[];
- for(const inv of d.invoices){const arr=invoiceArrival(inv);if(!arr||arr<=cut)continue;for(const l of inv.lines)out.push({key:l.key,partNo:l.partNo,qty:l.qty,unit:l.unit,arrival:arr,invoiceNo:inv.invoiceNo,mode:inv.mode})}
+ for(const inv of d.invoices){const arr=invoiceArrival(inv);if(!arr||arr<=cut)continue;for(const l of inv.lines)out.push({key:l.key,partNo:l.partNo,qty:l.qty,unit:l.unit,arrival:arr,invoiceNo:inv.invoiceNo,mode:invoiceModeOf(inv)})}
  return out}
 async function loadInvoices(e){
  const files=[...e.target.files].filter(f=>/\.xlsx?$/i.test(f.name)&&!/^~\$/.test(f.name));e.target.value="";if(!files.length)return;
@@ -627,9 +632,12 @@ async function loadInvoices(e){
    wb.SheetNames.forEach(n=>sheets[n]=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:"",raw:true}));
    if(!LTCore.isInvoiceWorkbook(sheets))continue;
    const inv=LTCore.parseInvoiceWorkbook(sheets,f.name);inv.file=f.name;if(!inv.lines.length)continue;
-   // air or sea from the folder (2025_AIR_IV_PL / 2025_SEA_IV_PL); the BY / VESSEL guess only when the path does not say
+   // air or sea: the invoice number decides (IV2611A046 = air, IV2612S001 = sea); else the folder (2025_AIR_IV_PL /
+   // 2025_SEA_IV_PL); the BY / VESSEL guess only when neither says
    const dir=(f.webkitRelativePath||"").split("/").slice(0,-1).join("/");
-   if(/(^|[^A-Z])AIR([^A-Z]|$)/i.test(dir)){inv.mode="air";inv.modeFrom="folder"}else if(/(^|[^A-Z])SEA([^A-Z]|$)/i.test(dir)){inv.mode="sea";inv.modeFrom="folder"}
+   if(inv.mode==="kwe"){inv.modeFrom="KWE"}
+   else if(LTCore.invoiceMode(inv.invoiceNo)||LTCore.invoiceMode(f.name)){inv.mode=LTCore.invoiceMode(inv.invoiceNo)||LTCore.invoiceMode(f.name);inv.modeFrom="invoice no."}
+   else if(/(^|[^A-Z])AIR([^A-Z]|$)/i.test(dir)){inv.mode="air";inv.modeFrom="folder"}else if(/(^|[^A-Z])SEA([^A-Z]|$)/i.test(dir)){inv.mode="sea";inv.modeFrom="folder"}
    if(!byNo[inv.invoiceNo])added++;byNo[inv.invoiceNo]=inv}catch(err){failed.push(f.name)}}
  const invoices=Object.values(byNo).filter(i=>(i.sailing||i.date||"9999")>=since).sort((a,b)=>(b.sailing||"")<(a.sailing||"")?-1:1);
  try{localStorage.setItem(MATKEY.invoices,JSON.stringify({invoices,loaded:new Date().toISOString()}))}catch(err){$("invoiceStatus").innerHTML='<span style="color:var(--red)">✕ Too much data to keep in this browser.</span>';return}
@@ -673,7 +681,7 @@ function renderMaterialData(){
  const iv=materialData("invoices");
  if(!iv||!iv.invoices.length)$("invoiceStatus").innerHTML="Not loaded — material already shipped to the factory is not seen.";
  else{const tr=transitShipments()||[],invs=new Set(tr.map(t=>t.invoiceNo)),fdx=d=>formatDate(new Date(d+"T00:00:00"));
-  $("invoiceStatus").innerHTML=`✓ ${fmtNum(iv.invoices.length)} invoice(s) (✈ ${iv.invoices.filter(i=>i.mode==="air").length} · 🚢 ${iv.invoices.filter(i=>i.mode!=="air").length}), shipped ${fdx(iv.invoices[iv.invoices.length-1].sailing)} – ${fdx(iv.invoices[0].sailing)}, loaded ${materialAge(iv)}.<br><b>${invs.size}</b> in transit now (${fmtNum(tr.length)} line(s)) — arriving after ${fdx(stockDate())}${materialData("stock")?" (factory stock print date)":" (today; no factory stock loaded)"}.`}
+  $("invoiceStatus").innerHTML=`✓ ${fmtNum(iv.invoices.length)} invoice(s) (✈ ${iv.invoices.filter(i=>invoiceModeOf(i)==="air").length} · ✈ KWE ${iv.invoices.filter(i=>invoiceModeOf(i)==="kwe").length} · 🚢 ${iv.invoices.filter(i=>invoiceModeOf(i)==="sea").length}), shipped ${fdx(iv.invoices[iv.invoices.length-1].sailing)} – ${fdx(iv.invoices[0].sailing)}, loaded ${materialAge(iv)}.<br><b>${invs.size}</b> in transit now (${fmtNum(tr.length)} line(s)) — arriving after ${fdx(stockDate())}${materialData("stock")?" (factory stock print date)":" (today; no factory stock loaded)"}.`}
  const cols=o&&(o.format==="items"||o.format==="stock-orders")?o.locations||o.stockColumns:[],use=pronesUse(o);
  $("pronesUse").innerHTML=cols.length?cols.map(c=>`<label class="check"><input type="checkbox" data-use="${esc(c)}" ${use.includes(c)?"checked":""}> ${esc(c)}${o.stockColumns.includes(c)?"":' <span class="muted">(orders only)</span>'}</label>`).join(""):'<span class="muted">Load the PRONES file first.</span>';
  $("pronesUse").querySelectorAll("input").forEach(x=>x.onchange=()=>{try{localStorage.setItem(MATKEY.use,JSON.stringify([...$("pronesUse").querySelectorAll("input:checked")].map(i=>i.dataset.use)))}catch(e){}});
@@ -724,7 +732,7 @@ function checkMaterialReadiness(r){
   return `<tr><td><b>${esc(l.companyPn||l.partNo)}</b>${l.companyPn&&l.partNo&&l.partNo!==l.companyPn?`<div class="muted">${esc(l.partNo)}</div>`:""}<div class="muted">${esc(l.description)}</div></td>
    <td class="right">${l.need===null?"—":fmtQty(l.need)+u}${l.need!==null?`<div class="muted">${fmtQty(l.perUnit)} × ${r.qty}</div>`:""}</td>
    ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock)+(l.presenceOnly&&l.stockUnit?" "+esc(l.stockUnit):""):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
-   ${m.hasTransit?`<td>${(l.transit||[]).map(t=>`<div style="white-space:nowrap${l.transitUsed&&l.transitUsed.includes(t)?"":";opacity:.75"}">${fmtQty(t.qty)} · ${t.mode==="air"?"✈":"🚢"} ${fd(t.arrival)}<div class="muted" style="font-size:11px">${esc(t.invoiceNo)}</div></div>`).join("")||'<span class="muted">—</span>'}</td>`:""}
+   ${m.hasTransit?`<td>${(l.transit||[]).map(t=>`<div style="white-space:nowrap${l.transitUsed&&l.transitUsed.includes(t)?"":";opacity:.75"}">${fmtQty(t.qty)} · ${MODE_ICON[t.mode]||"🚢"} ${fd(t.arrival)}<div class="muted" style="font-size:11px">${esc(t.invoiceNo)}</div></div>`).join("")||'<span class="muted">—</span>'}</td>`:""}
    ${m.hasProNES?`<td class="right">${pStockCell(l)}</td>`:""}
    <td>${poCell||'<span class="muted">—</span>'}</td>
    <td>${l.readyDate?fd(l.readyDate)+(l.estimated?`<div class="muted">est. ${l.leadTimeDays}d purchase LT</div>`:"")+(l.etaUncertain?'<div class="muted">next delivery only</div>':""):"—"}</td>
@@ -734,7 +742,7 @@ function checkMaterialReadiness(r){
  const ivd=materialData("invoices");
  const data=[ivd?`invoices: ${fmtNum(ivd.invoices.length)} (${materialAge(ivd)})`:'<span style="color:var(--amber)">no invoices (in transit not seen)</span>',o?`PRONES: ${esc(o.file)} (${o.extracted?"extracted "+fd(o.extracted):materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");
  box.innerHTML=`<div class="cap"><h3>📦 Material readiness · ${m.lines.length} part(s) × Qty ${r.qty}</h3>${head}
-  <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Checked: factory stock → ${m.hasTransit?"in transit (invoices, ✈ +"+shipDays().air+" / 🚢 +"+shipDays().sea+" days) → ":""}warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders into ${use.map(esc).join(" / ")||"—"}. Stock is not reserved for other orders. Data: ${data}.</p>
+  <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Checked: factory stock → ${m.hasTransit?"in transit (invoices, ✈ +"+shipDays().air+" / ✈ KWE +"+shipDays().kwe+" / 🚢 +"+shipDays().sea+" days) → ":""}warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders into ${use.map(esc).join(" / ")||"—"}. Stock is not reserved for other orders. Data: ${data}.</p>
   ${bad.length?`<div style="overflow:auto"><table>${thead}<tbody>${bad.map(row).join("")}</tbody></table></div>`:""}
   ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${[c.stock?`${c.stock} factory stock`:"",c.transit?`${c.transit} in transit`:"",c.prones?`${c.prones} warehouse stock`:"",c.ordered?`${c.ordered} on order in time`:"",c.skipped?`${c.skipped} not checked`:""].filter(Boolean).join(", ")})</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
   ${m.lines.some(l=>(l.openOrders||[]).some(p=>p.answered===false))?'<p class="muted" style="margin:6px 0 0">* 手配納期 — the supplier has not replied yet (no 回答納期).</p>':""}

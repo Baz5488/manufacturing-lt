@@ -310,3 +310,12 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - The result table gets an **In transit** column: qty · ✈ / 🚢 arrival date · invoice no. Shipments not needed for the order are shown faded. A part covered this way shows the status **In transit**.
 - The export CSV gets an *In transit* column. Invoice units `Mtr-R` / `Mtr-` count as metres.
 - Core: `LTCore.parseInvoiceWorkbook(sheets, fileName)`, `LTCore.isInvoiceWorkbook(sheets)`, `checkMaterials(bom, { …, transit: [ { key, partNo, qty, unit, arrival, invoiceNo, mode } ] })`.
+
+## V3.22 update — air / sea from the invoice number
+- Invoice numbers follow the rule **IV + YYMM + A / S + number**: `IV2611A046` = air shipment no. 46 of Nov 2026, `IV2612S001` = the first sea shipment of Dec 2026.
+- This rule now decides air or sea first. The folder name (`…_AIR_IV_PL` / `…_SEA_IV_PL`) and then *BY* / *VESSEL* are only fallbacks for numbers that do not follow the rule.
+- Invoices already saved in the browser are re-read by their number, so there is no need to load them again.
+- This fixes air invoices that were counted as sea (+21 days instead of +3) and so stayed "in transit" too long.
+- **KWE** (Kintetsu World Express) shipments take **10 days** to the factory, editable in Master Data as *KWE days*.
+  - An invoice is KWE when its *BY* / *VESSEL* / *AWB* text or its file name contains `KWE` or `KINTETSU`. A real KWE invoice has `BY: A_KWE-NCOO`, `VESSEL OR: KINTETSU WORLD EXPRESS` and `_KWE` in its file name. This check comes before the A / S number rule.
+  - KWE shipments show as **✈ KWE** in the In transit column, and the status line counts them separately.
