@@ -175,6 +175,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 </div>
 <div class="form-row" style="margin-top:10px">
 <div class="field"><label>Warehouse → factory transit <span class="muted">(days)</span></label><input id="transitDays" type="number" min="0" step="1"><div class="muted">Days to bring parts from S3000 / S4000 to the factory: added to warehouse stock (today + transit) and to 次の納期.</div></div>
+<div class="field"><label>Items not checked <span class="muted">(comma-separated)</span></label><input id="skipItems" type="text"><div class="muted">BOM lines whose part number or description contains one of these (any case) are not checked — e.g. standard factory items made in-house such as <code>Barcode</code>.</div></div>
 <div class="field"><label>Warehouses counted <span class="muted">(stock and order delivery place; default S3000 + S4000)</span></label><div class="checks" id="pronesUse"><span class="muted">Load PRONES data first.</span></div></div>
 </div>
 </div>
@@ -221,10 +222,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.19 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.20 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.19"></script>
+<script src="lt-core.js?v=3.20"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -272,6 +273,7 @@ function init(){
  $("resetMaster").onclick=()=>{if(confirm(userDefault()?"Reset all master data to your saved default?":"Reset all master data to factory default?")){master=getDefault();saveMaster();renderAll()}};
  $("setDefaultMaster").onclick=()=>{if(confirm("Save the current master data as the default? Reset will restore this data from now on.")){localStorage.setItem(DEFKEY,JSON.stringify({saved:new Date().toISOString(),master}));renderDefaultStatus();alert("Current master data saved as default.")}};
  $("clearDefaultMaster").onclick=()=>{if(confirm("Remove the saved custom default and reset master data to the factory default?")){localStorage.removeItem(DEFKEY);master=clone(DEFAULT);saveMaster();renderAll();renderDefaultStatus()}};
+ $("skipItems").value=skipItems().join(", ");$("skipItems").onchange=()=>{try{localStorage.setItem(MATKEY.skip,JSON.stringify($("skipItems").value.split(/[,\n]/).map(x=>x.trim()).filter(Boolean)))}catch(e){}$("skipItems").value=skipItems().join(", ")};
  $("transitDays").value=transitDays();$("transitDays").onchange=()=>{try{localStorage.setItem(MATKEY.transit,String(Math.max(0,Math.round(Number($("transitDays").value)||0))))}catch(e){}$("transitDays").value=transitDays()};
  for(const kind of ["Stock","Orders"]){$("load"+kind+"Btn").onclick=()=>$("load"+kind).click();$("load"+kind).onchange=e=>loadMaterialFile(e,kind.toLowerCase());$("clear"+kind).onclick=()=>{try{localStorage.removeItem(MATKEY[kind.toLowerCase()])}catch(e){}renderMaterialData()}}
  renderAll(); renderHistory(); renderDefaultStatus(); renderMaterialData();
@@ -588,7 +590,9 @@ function recordBooking(r,capEtd,note){
 }
 
 // ---- Material readiness: BOM (Analyzer) vs factory stock and PRONES (S3000/S4000 在庫・手配 extract) ----
-const MATKEY={stock:"manufacturing_lt_v2_material_stock",orders:"manufacturing_lt_v2_material_prones",transit:"manufacturing_lt_v2_material_transit",use:"manufacturing_lt_v2_material_prones_use"};
+const MATKEY={stock:"manufacturing_lt_v2_material_stock",orders:"manufacturing_lt_v2_material_prones",transit:"manufacturing_lt_v2_material_transit",use:"manufacturing_lt_v2_material_prones_use",skip:"manufacturing_lt_v2_material_skip"};
+// items not checked: default "Barcode" (standard factory item, not on the drawing)
+function skipItems(){try{const v=JSON.parse(localStorage.getItem(MATKEY.skip));if(Array.isArray(v))return v}catch(e){}return ["Barcode"]}
 function materialData(kind){try{return JSON.parse(localStorage.getItem(MATKEY[kind]))}catch(e){return null}}
 function transitDays(){try{return Math.max(0,Number(localStorage.getItem(MATKEY.transit))||0)}catch(e){return 0}}
 // PRONES warehouses counted, for stock and for the delivery place of open orders (default: company warehouses S3000 and S4000)
@@ -625,8 +629,8 @@ function renderMaterialData(){
  $("pronesUse").innerHTML=cols.length?cols.map(c=>`<label class="check"><input type="checkbox" data-use="${esc(c)}" ${use.includes(c)?"checked":""}> ${esc(c)}${o.stockColumns.includes(c)?"":' <span class="muted">(orders only)</span>'}</label>`).join(""):'<span class="muted">Load the PRONES file first.</span>';
  $("pronesUse").querySelectorAll("input").forEach(x=>x.onchange=()=>{try{localStorage.setItem(MATKEY.use,JSON.stringify([...$("pronesUse").querySelectorAll("input:checked")].map(i=>i.dataset.use)))}catch(e){}});
 }
-const MAT_STATUS={stock:["Factory stock","ok"],prones:["Warehouse stock","ok"],ordered:["On order — in time","ok"],late:["Late","bad"],short:["Not enough — order","bad"],"no-eta":["On order — no date","bad"],"not-found":["No warehouse stock — order","bad"],unit:["Length needed — check by hand","warn"],unknown:["No BOM qty","warn"]};
-const MAT_ORDER=["not-found","no-eta","short","late","unit","unknown","ordered","prones","stock"];
+const MAT_STATUS={stock:["Factory stock","ok"],prones:["Warehouse stock","ok"],ordered:["On order — in time","ok"],late:["Late","bad"],short:["Not enough — order","bad"],"no-eta":["On order — no date","bad"],"not-found":["No warehouse stock — order","bad"],unit:["Length needed — check by hand","warn"],unknown:["No BOM qty","warn"],incomplete:["Part no. incomplete — check drawing","warn"],skipped:["Not checked","ok"]};
+const MAT_ORDER=["not-found","no-eta","short","late","incomplete","unit","unknown","ordered","prones","stock","skipped"];
 function checkMaterialReadiness(r){
  const box=$("materialBox"),fd=d=>formatDate(new Date(d+"T00:00:00")),today=localISODate(new Date());
  const bom=importSource&&importSource.bom||[];
@@ -635,15 +639,15 @@ function checkMaterialReadiness(r){
  // materials are needed at the shop when production starts after the drawing breakdown
  const start=r.backward?(r.backward.latestStart<today?today:r.backward.latestStart):r.startDate;
  const needBy=LTCore.addDays(start<today?today:start,r.drawingDays),use=pronesUse(o),transit=transitDays();
- const m=LTCore.checkMaterials(bom,{stock:s&&s.items,stockInfo:s&&s.info,prones:items?o.items:null,pronesUse:use,orders:o&&!items?o.orders:null,transitDays:transit},{qty:r.qty,needBy,today});
+ const m=LTCore.checkMaterials(bom,{stock:s&&s.items,stockInfo:s&&s.info,prones:items?o.items:null,pronesUse:use,orders:o&&!items?o.orders:null,transitDays:transit,skip:skipItems()},{qty:r.qty,needBy,today});
  if(m.status==="no-data"){box.innerHTML=`<div class="cap muted">📦 Material readiness: ${bom.length} BOM line(s) to check — load the factory stock and the PRONES 在庫・手配 file in Master Data → Material Readiness.</div>`;return}
  const c=m.counts,ref=m.readyDate||m.latestKnown;
  const etd=m.delayDays?LTCore.addDays(r.etd,m.delayDays):r.etd;
  r.material={status:m.status,delayDays:m.delayDays,etd:m.delayDays&&!r.backward?etd:null,
-  note:m.status==="ready"?"Ready":m.status==="blocked"?`Blocked: ${m.blocked} part(s)`:m.status==="late"?`Late ${m.delayDays}d`:m.status==="action"?`Order ${m.toOrder} part(s)`:`Check ${c.unknown+c.unit} part(s)`};
+  note:m.status==="ready"?"Ready":m.status==="blocked"?`Blocked: ${m.blocked} part(s)`:m.status==="late"?`Late ${m.delayDays}d`:m.status==="action"?`Order ${m.toOrder} part(s)`:`Check ${c.unknown+c.unit+c.incomplete} part(s)`};
  let head;
  if(m.status==="ready")head=`<div class="yes">✓ All ${m.lines.length} part(s) are at the factory or arrive by ${fd(needBy)}.</div>`;
- else if(m.status==="check")head=`<div style="color:var(--amber);font-weight:700">⚠️ ${[c.unit?`${c.unit} part(s) come from the Analyzer in a unit that cannot be compared with stock (e.g. wire in Pcs, stock in Mtr)`:"",c.unknown?`${c.unknown} part(s) have no quantity in the BOM`:""].filter(Boolean).join("; ")} — check them by hand. The others arrive by ${fd(needBy)}.</div>`;
+ else if(m.status==="check")head=`<div style="color:var(--amber);font-weight:700">⚠️ ${[c.incomplete?`${c.incomplete} part number(s) not fully read by the Analyzer ("?")`:"",c.unit?`${c.unit} part(s) come from the Analyzer in a unit that cannot be compared with stock (e.g. wire in Pcs, stock in Mtr)`:"",c.unknown?`${c.unknown} part(s) have no quantity in the BOM`:""].filter(Boolean).join("; ")} — check them by hand. The others arrive by ${fd(needBy)}.</div>`;
  else if(m.status==="action")head=`<div style="color:var(--amber);font-weight:700">⚠️ ${m.toOrder} part(s) are not in stock or on order — order them now. With their purchase LT they still arrive by ${fd(needBy)}.</div>`;
  else{
   const why=[c["not-found"]?`${c["not-found"]} not at the factory and not in the PRONES file (no S3000 / S4000 stock${o&&o.withOrderParts?" and no open order into S3000 / S4000":"; open orders unknown — the extract lists only parts with stock"})`:"",c["no-eta"]?`${c["no-eta"]} on order without a delivery date`:"",c.short-m.toOrder?`${c.short-m.toOrder} not enough and not ordered`:"",c.late?`${c.late} arriving after ${fd(needBy)}`:"",m.toOrder?`${m.toOrder} still to order`:""].filter(Boolean).join(", ");
@@ -653,6 +657,7 @@ function checkMaterialReadiness(r){
      :r.rocket?`<div class="no">🚀 The Rocket search starts ${m.delayDays} day(s) later.${LTCore.addDays(r.rocket.floor,m.delayDays)>r.rocket.deadline?" The Rocket ETD cannot be met unless the late parts are expedited.":""}</div>`
      :`<div>ETD with materials${m.readyDate?"":" (at least)"}: <b>${fd(etd)}</b> <span class="muted">(formula ETD ${fd(r.etd)} + ${m.delayDays} days)</span></div>`):"");
  }
+ if(c.incomplete&&m.status!=="check")head+=`<p style="color:var(--amber);margin:6px 0 0;font-weight:700">⚠️ Also ${c.incomplete} part number(s) not fully read by the Analyzer ("?") — check them on the drawing; they are not in the material-ready date.</p>`;
  const pres=m.lines.filter(l=>l.presenceOnly).length;
  if(pres)head+=`<p class="muted" style="margin:6px 0 0">⚠️ ${pres} part(s) (e.g. wire given in Pcs while stock is in Mtr) were checked for <b>in stock or not</b> only — the length needed is not known until the Analyzer gives it.</p>`;
  if(m.uncertain)head+=`<p class="muted" style="margin:6px 0 0">⚠️ ${m.uncertain} part(s) have several open orders but the file shows only one (no 手配履歴 sheet): later deliveries may arrive after the date shown.</p>`;
@@ -673,14 +678,14 @@ function checkMaterialReadiness(r){
    ${m.hasProNES?`<td class="right">${pStockCell(l)}</td>`:""}
    <td>${poCell||'<span class="muted">—</span>'}</td>
    <td>${l.readyDate?fd(l.readyDate)+(l.estimated?`<div class="muted">est. ${l.leadTimeDays}d purchase LT</div>`:"")+(l.etaUncertain?'<div class="muted">next delivery only</div>':""):"—"}</td>
-   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.presenceOnly?`<div style="color:var(--amber);font-size:12px">stock yes/no only — no length (BOM ${esc(l.unit||"?")}, stock ${l.unitMismatch.map(esc).join(", ")})</div>`:""}</td></tr>`};
- const okSt=["stock","prones","ordered"],bad=lines.filter(l=>!okSt.includes(l.status)),good=lines.filter(l=>okSt.includes(l.status));
+   <td><span class="mat-st ${cls}">${t}</span>${l.shortBy?`<div class="muted">short ${fmtQty(l.shortBy)}</div>`:""}${l.skippedBy?`<div class="muted">matches “${esc(l.skippedBy)}”</div>`:""}${l.presenceOnly?`<div style="color:var(--amber);font-size:12px">stock yes/no only — no length (BOM ${esc(l.unit||"?")}, stock ${l.unitMismatch.map(esc).join(", ")})</div>`:""}</td></tr>`};
+ const okSt=["stock","prones","ordered","skipped"],bad=lines.filter(l=>!okSt.includes(l.status)),good=lines.filter(l=>okSt.includes(l.status));
  const thead=`<thead><tr><th>Part</th><th class="right">Need</th>${m.hasStock?'<th class="right">Factory</th>':""}${m.hasProNES?'<th class="right">Warehouse (PRONES)</th>':""}<th>Open orders</th><th>Ready</th><th></th></tr></thead>`;
  const data=[o?`PRONES: ${esc(o.file)} (${o.extracted?"extracted "+fd(o.extracted):materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");
  box.innerHTML=`<div class="cap"><h3>📦 Material readiness · ${m.lines.length} part(s) × Qty ${r.qty}</h3>${head}
   <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Checked: factory stock → warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders into ${use.map(esc).join(" / ")||"—"}. Stock is not reserved for other orders. Data: ${data}.</p>
   ${bad.length?`<div style="overflow:auto"><table>${thead}<tbody>${bad.map(row).join("")}</tbody></table></div>`:""}
-  ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${[c.stock?`${c.stock} factory stock`:"",c.prones?`${c.prones} warehouse stock`:"",c.ordered?`${c.ordered} on order in time`:""].filter(Boolean).join(", ")})</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
+  ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${[c.stock?`${c.stock} factory stock`:"",c.prones?`${c.prones} warehouse stock`:"",c.ordered?`${c.ordered} on order in time`:"",c.skipped?`${c.skipped} not checked`:""].filter(Boolean).join(", ")})</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
   ${m.lines.some(l=>(l.openOrders||[]).some(p=>p.answered===false))?'<p class="muted" style="margin:6px 0 0">* 手配納期 — the supplier has not replied yet (no 回答納期).</p>':""}
   <p style="margin:8px 0 0"><button class="secondary small" id="matExport">Export material list (CSV)</button></p></div>`;
  $("matExport").onclick=()=>{

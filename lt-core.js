@@ -843,12 +843,18 @@
    *   date) | "not-found" (not in the loaded PRONES list) | "unknown" (no BOM qty)
    * A line whose BOM unit cannot be converted to the stock unit (e.g. a wire in Pcs vs stock in Mtr) is checked for
    * "in stock or not" only (presenceOnly: the first source with any quantity covers it).
+   * "incomplete": part number with "?" (not fully read by the Analyzer) - checked by hand, out of the ready date.
+   * "skipped": part number / description contains a data.skip entry (e.g. "Barcode") - not checked.
    * Summary: readyDate = latest line ready date (null when a line has no date; latestKnown = latest of the dated lines),
    * delayDays = (readyDate or latestKnown) − needBy, ≥ 0. Overall status: "ready" | "check" | "action" | "late" | "blocked"
    * | "no-data" (nothing loaded) | "no-bom".
    */
   function checkMaterials(bom, data, order) {
-    const d = data || {}, stock = d.stock || null, stockInfo = d.stockInfo || {}, prones = d.prones || null, orders = Array.isArray(d.orders) ? d.orders : null;
+    const d = data || {};
+    // items not checked (e.g. "Barcode": standard factory items made in-house): matched case-insensitively anywhere in the
+    // part number or description
+    const skip = (Array.isArray(d.skip) ? d.skip : []).map(x => str(x).toLowerCase()).filter(Boolean);
+    const stock = d.stock || null, stockInfo = d.stockInfo || {}, prones = d.prones || null, orders = Array.isArray(d.orders) ? d.orders : null;
     const use = Array.isArray(d.pronesUse) ? d.pronesUse : null, transit = Math.max(0, Number(d.transitDays) || 0);
     const qty = Math.max(1, Number(order && order.qty) || 1), needBy = order && order.needBy, today = (order && order.today) || null;
     const later = (iso, days) => iso && days ? addDays(iso, days) : iso;
@@ -897,6 +903,11 @@
         unitMismatch: [...new Set(units)], openOrders: pos, otherOrders, prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
         pronesStock: pStock, onOrder, pos: [], used: [], readyDate: null, status: "unknown", shortBy: 0, etaUncertain: false });
       delete r.keys;
+      const text = (r.partNo + " " + r.companyPn + " " + r.description).toLowerCase();
+      const skipBy = skip.find(x => text.includes(x));
+      if (skipBy) { r.status = "skipped"; r.skippedBy = skipBy; return r; }
+      // a part number the Analyzer could not read completely ("COT-F-D?-B": "?" for an unread size) cannot match any stock
+      if (/[?？]/.test(r.partNo + r.companyPn)) { r.status = "incomplete"; return r; }
       if (need === null) return r;
       // BOM unit not convertible to the stock unit (e.g. a wire as "3 Pcs" while stock is in Mtr, until the Analyzer gives
       // lengths for every drawing): only "in stock or not" is checked - the first source with any quantity covers it
@@ -929,9 +940,9 @@
       return r;
     });
     const unitIssues = out.filter(r => r.unitMismatch.length).length;
-    const counts = { stock: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unit: 0, unknown: 0 };
+    const counts = { stock: 0, prones: 0, ordered: 0, late: 0, short: 0, "no-eta": 0, "not-found": 0, unit: 0, unknown: 0, incomplete: 0, skipped: 0 };
     out.forEach(r => counts[r.status]++);
-    const dated = out.filter(r => r.status !== "unknown" && r.status !== "unit");
+    const dated = out.filter(r => !["unknown", "unit", "incomplete", "skipped"].includes(r.status));
     const undated = dated.some(r => !r.readyDate);
     const readyDate = !dated.length || undated ? null : dated.reduce((m, r) => (r.readyDate > m ? r.readyDate : m), today || dated[0].readyDate);
     // with undated lines the date is only a lower bound: latestKnown / delayDays say "at least"
@@ -943,7 +954,7 @@
     // blocked: a line has no ready date (short without a purchase LT, an order without a date, not in the PRONES list);
     // late: ready after needBy; action: parts still to be ordered but in time; check: lines without a BOM quantity
     return {
-      status: !out.length ? "no-bom" : !stock && !prones && !orders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown || counts.unit ? "check" : "ready",
+      status: !out.length ? "no-bom" : !stock && !prones && !orders ? "no-data" : blocked ? "blocked" : delayDays ? "late" : toOrder ? "action" : counts.unknown || counts.unit || counts.incomplete ? "check" : "ready",
       toOrder, blocked, unitIssues, transitDays: transit, uncertain: out.filter(r => r.etaUncertain).length,
       hasStock: !!stock, hasProNES: !!prones, hasOrders: !!orders, needBy, qty, readyDate, latestKnown, delayDays, counts, lines: out
     };

@@ -283,3 +283,9 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - PRONES has no units: the factory stock's U/M of the same item is used for unit conversion.
 - Export CSV lists every order with its warehouse, qty and date, and marks uncounted ones.
 - Core: `LTCore.parsePronesStockWorkbook(sheets)`, `LTCore.isPronesStockWorkbook(sheets)`. The 品目検索 and PO-list readers are kept in `lt-core.js`.
+
+## V3.20 update — incomplete part numbers, items not checked
+- **Part no. incomplete — check drawing**: a BOM part number with "?" can never match stock. For example `COT-F-D?-B`, where the Analyzer could not read the tube size. Such a part is no longer shown as *No warehouse stock — order*:
+  - it is left out of the material-ready date;
+  - the result asks for a check on the drawing.
+- **Items not checked** (Master Data → Material Readiness, comma-separated, default `Barcode`): a BOM line is not checked when its part number or description contains one of these words (any case). Use it for standard factory items made in-house that are not in the stock lists. Such lines show **Not checked** in the ready group.
