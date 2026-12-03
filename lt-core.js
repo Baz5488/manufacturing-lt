@@ -47,7 +47,9 @@
     ],
     // Rocket = customer's must-achieve ETD, counted back. productionDays: shortest production for a rushed order
     // (cutting to finished goods, before special treatments), used for the Rocket minimum LT.
-    rocket: { productionDays: 7 }
+    rocket: { productionDays: 7 },
+    // Repeat order (drawing already broken down): fixed lead time start -> ETD, whatever the CCT, qty or difficulty.
+    repeatLeadDays: 28
   };
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -60,6 +62,7 @@
     if (!m.quantityFactors) m.quantityFactors = clone(DEFAULT_MASTER.quantityFactors);
     if (!m.branchLevels) m.branchLevels = clone(DEFAULT_MASTER.branchLevels);
     if (!m.rocket || !(Number(m.rocket.productionDays) >= 1)) m.rocket = clone(DEFAULT_MASTER.rocket);
+    if (!(Number(m.repeatLeadDays) >= 1)) m.repeatLeadDays = DEFAULT_MASTER.repeatLeadDays;
     if (!Array.isArray(m.addedSpecials)) m.addedSpecials = [];
     for (const [name, days] of ADDED_SPECIALS) {
       if (m.addedSpecials.includes(name)) continue;
@@ -149,7 +152,8 @@
 
   /*
    * inputs: { cct, branch, qty, customer, specials: [names], startDate, repeat, rocketEtd }
-   *   repeat: true = repeat order, the drawing is already broken down -> no drawing breakdown LT
+   *   repeat: true = repeat order, the drawing is already broken down -> fixed LT master.repeatLeadDays (default 28)
+   *     instead of the formula (result.fixedLT); no drawing breakdown days in the Rocket minimum
    *   rocketEtd: with the Rocket special, the customer's must-achieve ETD (required). Rocket is then planned
    *     backward from that date (see rocketPlan) and Rocket's own days are not used in the standard LT.
    * returns { status: "ok" | "review" | "error", errors: [], ...breakdown }
@@ -197,14 +201,20 @@
       preQtyLT: null, totalLT: null, etd: null
     };
     if (isRocket) result.rocket = rocketPlan(m, result, inputs.rocketEtd);
-    if (rule.baseDays === null || d.buffer === null || !qf) {
+    // Repeat order: the fixed repeat lead time replaces the formula (no review needed).
+    result.fixedLT = result.repeat ? Math.max(1, Math.round(Number(m.repeatLeadDays) || DEFAULT_MASTER.repeatLeadDays)) : null;
+    if (result.fixedLT === null && (rule.baseDays === null || d.buffer === null || !qf)) {
       result.status = "review";
       return result;
     }
-    result.preQtyLT = rule.baseDays + result.drawingDays + d.buffer + specialDays;
-    result.shortenScale = Math.max(0, 2 - Number(qf.factor));
-    result.reductionDays = Math.round(-shortenDays * result.shortenScale);
-    result.totalLT = Math.max(1, Math.ceil(result.preQtyLT * Number(qf.factor)) - result.reductionDays);
+    if (result.fixedLT !== null) {
+      result.totalLT = result.fixedLT;
+    } else {
+      result.preQtyLT = rule.baseDays + result.drawingDays + d.buffer + specialDays;
+      result.shortenScale = Math.max(0, 2 - Number(qf.factor));
+      result.reductionDays = Math.round(-shortenDays * result.shortenScale);
+      result.totalLT = Math.max(1, Math.ceil(result.preQtyLT * Number(qf.factor)) - result.reductionDays);
+    }
     result.etd = addDays(startDate, result.totalLT);
     if (result.rocket) {
       const k = result.rocket;

@@ -81,7 +81,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 </div>
 <div class="field" style="margin-top:15px"><label>Special Treatment</label><div class="checks" id="specials"></div></div>
 <div class="field" id="rocketField" style="display:none"><label>🚀 Rocket ETD <span class="muted">(the customer's must-achieve date — the lead time is counted back from it)</span></label><input id="rocketEtd" type="date"></div>
-<div class="field"><label class="check" style="font-weight:600"><input type="checkbox" id="repeatOrder"><span><b>Repeat order</b> — drawing already broken down, no drawing breakdown LT</span></label></div>
+<div class="field"><label class="check" style="font-weight:600"><input type="checkbox" id="repeatOrder"><span><b>Repeat order</b> — drawing already broken down: fixed <span id="repeatDaysLabel">28</span>-day lead time to ETD</span></label></div>
 <div class="field"><label>Plan From</label><select id="planMode"><option value="forward">Start date → ETD</option><option value="backward">Required ETD → latest start date</option></select></div>
 <div class="field" id="startField"><label>Manufacturing Start Date</label><input id="startDate" type="date"></div>
 <div class="field" id="requiredField" style="display:none"><label>Required ETD <span class="muted">(must meet the customer due date)</span></label><input id="requiredEtd" type="date"></div>
@@ -142,6 +142,8 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div class="card" style="margin-top:14px">
 <h2>Difficulty Buffers & Special Treatments</h2>
 <div class="master-table" id="bufferMaster"></div>
+<div class="field" style="margin-top:12px;max-width:520px"><label>🔁 Repeat order lead time <span class="muted">(days from start to ETD, fixed)</span></label><input id="repeatLeadDays" type="number" min="1" step="1">
+<div class="muted">A repeat order (drawing already broken down) always gets this lead time, whatever the CCT, quantity, difficulty or special treatments.</div></div>
 <div class="field" style="margin-top:12px;max-width:520px"><label>🚀 Rocket production days <span class="muted">(shortest production, cutting → FG, for a rushed order)</span></label><input id="rocketProdDays" type="number" min="1" step="1">
 <div class="muted">Rocket uses the customer's ETD, not a number of days. Rocket minimum LT = drawing breakdown + these days + special-treatment days. Rocket's days in the list above are not used.</div></div>
 </div>
@@ -228,6 +230,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p class="muted">Short-LT reduction = days of shortening treatments with negative days × (2 − Quantity Factor), never below 0: a bigger lot is harder to rush (factor 1.5 → −7 days). Rocket is not one of them any more (see below).</p>
 <p><b>🚀 Rocket = the customer's must-achieve ETD, counted back</b></p>
 <p class="muted">Available LT = Rocket ETD − start date. Rocket minimum LT = drawing breakdown + Rocket production days (Master Data, default 7) + special-treatment days. Rocket gives up the queue time, difficulty buffer and quantity factor of the standard LT. Achievable when available ≥ minimum; otherwise the earliest Rocket ETD is start + minimum. Counted back: production (and materials at the shop) must start by ETD − production − specials, drawing breakdown by that date − drawing days. The capacity check looks at the weeks from start + minimum to the Rocket ETD; when all are full, it names the week needing the least exchange and how many CCT to move out.</p>
+<p><b>Repeat order: Manufacturing LT = 28 days</b> (fixed, Master Data → Repeat order lead time) — the formula above is not used.</p>
 <p><b>Applied Difficulty Level = higher of Customer Level and Branch Count Level</b></p>
 <p><b>ETD = Manufacturing Start Date + Total Manufacturing LT</b></p>
 <p class="muted">Version 2.6. Calendar days are used for ETD calculation. CCT above 1,000 and Level 5 require advance discussion.</p>
@@ -256,10 +259,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.25 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.26 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.25"></script>
+<script src="lt-core.js?v=3.26"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -315,6 +318,7 @@ function init(){
  $("loadInvoiceDir").onchange=loadInvoices;$("loadInvoiceFiles").onchange=loadInvoices;
  $("clearInvoices").onclick=()=>{try{localStorage.removeItem(MATKEY.invoices)}catch(e){}renderMaterialData()};
  for(const [id,k] of [["airDays","air"],["seaDays","sea"],["kweDays","kwe"],["receiveDays","receive"]]){$(id).value=shipDays()[k];$(id).onchange=()=>{const d=shipDays();d[k]=Math.max(0,Math.round(Number($(id).value)||0));try{localStorage.setItem(MATKEY.shipDays,JSON.stringify(d))}catch(e){}$(id).value=d[k];renderMaterialData()}}
+ $("repeatLeadDays").onchange=()=>{master.repeatLeadDays=Math.max(1,Math.round(Number($("repeatLeadDays").value)||28));saveMaster();renderAll()};
  $("rocketProdDays").onchange=()=>{master.rocket={productionDays:Math.max(1,Math.round(Number($("rocketProdDays").value)||7))};saveMaster();renderAll()};
  $("calRun").onclick=runCalibration;
  renderAll(); renderHistory(); renderDefaultStatus(); renderMaterialData();
@@ -371,12 +375,19 @@ function calculate(){
  if(r.status==="error")return notice("inputNotice",esc(r.errors[0]),"bad");
  r.booking=booking;
  const rule=r.cctRule,d=r.difficulty,qf=r.qtyFactor;
+ if(r.fixedLT!==null){
+  // Repeat order: fixed lead time, the formula rows do not apply
+  for(const id of ["baseLT","difficultyLT","specialLT","preQtyLT","qtyFactor"])$(id).textContent="— (repeat order)";
+  $("drawingLT").textContent=`0 days (repeat order; new drawing ${rule.drawingDays} days)`;
+  $("reductionRow").style.display="none";
+ }else{
  $("baseLT").textContent=rule.baseDays===null?"Discuss":`${rule.baseDays} days (${rule.baseWeeks} weeks)`;
  $("drawingLT").textContent=r.repeat?`0 days (repeat order; new drawing ${rule.drawingDays} days)`:`${rule.drawingDays} days`;
  $("difficultyLT").textContent=d.buffer===null?`Discuss (L${d.level}, ${r.levelSource})`:`+${d.buffer} days (L${d.level}, ${r.levelSource})`;
  $("specialLT").textContent=signedDays(r.specialDays);
  $("reductionRow").style.display=r.shortenDays?"":"none";
  $("reductionLT").textContent=r.shortenDays&&r.shortenScale!==null?`−${r.reductionDays} days (${-r.shortenDays} × ${(Math.round(r.shortenScale*100)/100).toFixed(2)})`:"—";
+ }
  if(r.status==="review"){
   $("totalDays").textContent="REVIEW";$('totalWeeks').textContent="Advance discussion required";$("preQtyLT").textContent="—";$("qtyFactor").textContent=qf?`${qf.factor.toFixed(2)}×`:"Discuss";$("sumLT").textContent="—";
   if(booking)notice("bookingNotice","Not recorded in the Tracker — there is no ETD to book for this combination.","warn");
@@ -385,8 +396,8 @@ function calculate(){
   return;
  }
  const total=r.totalLT;
- $("preQtyLT").textContent=`${r.preQtyLT} days`;$("qtyFactor").textContent=`${Number(qf.factor).toFixed(2)}× (${qf.label})`;
- $("totalDays").textContent=`${total} DAYS`;$('totalWeeks').textContent=`≈ ${(total/7).toFixed(1)} weeks`;$('sumLT').textContent=`${total} days`;
+ if(r.fixedLT===null){$("preQtyLT").textContent=`${r.preQtyLT} days`;$("qtyFactor").textContent=`${Number(qf.factor).toFixed(2)}× (${qf.label})`;}
+ $("totalDays").textContent=`${total} DAYS`;$('totalWeeks').textContent=r.fixedLT!==null?`🔁 repeat order — fixed lead time to ETD`:`≈ ${(total/7).toFixed(1)} weeks`;$('sumLT').textContent=`${total} days${r.fixedLT!==null?" (repeat order)":""}`;
  if(backward){
   // Count back from the required ETD: latest start = ETD - LT. Rocket's earlier-if-capacity search is replaced by the backward search.
   const req=$("requiredEtd").value;
@@ -401,12 +412,12 @@ function calculate(){
   $("dateBox").className="notice good";
  }
  $("dateBox").style.display="block";
- notice("resultNotice",`✓ ${esc(r.customer)}: customer L${r.customerLevel}, branch ${r.branch} → L${r.branchLevel}, applied Level ${d.level} (${esc(d.name)}), Qty ${r.qty}, factor ${Number(qf.factor).toFixed(2)}×${r.repeat?", repeat order (no drawing breakdown)":""}. Calculation completed.`,"good");
+ notice("resultNotice",`✓ ${esc(r.customer)}: customer L${r.customerLevel}, branch ${r.branch} → L${r.branchLevel}, applied Level ${d.level} (${esc(d.name)}), Qty ${r.qty}${r.fixedLT!==null?`, repeat order: fixed ${r.fixedLT}-day lead time`:`, factor ${Number(qf.factor).toFixed(2)}×`}. Calculation completed.`,"good");
  if(r.rocket)renderRocketPlan(r);
  checkMaterialReadiness(r);
  checkCapacity(r);
  const src=sourceSummary();
- const h=history();h.unshift({mat:r.material?r.material.note:"",date:new Date().toISOString(),start:r.startDate,cct:r.cct,branch:r.branch,branchLevel:r.branchLevel,qty:r.qty,qtyFactor:Number(qf.factor),customer:r.customer,difficulty:`L${d.level} ${d.name}`,special:(r.specials.join(", ")||"None")+(r.repeat?" · Repeat order":""),preQtyLT:r.preQtyLT,lt:r.rocket?r.rocket.availableLT:total,etd:r.etd,plan:backward?"backward":r.rocket?"rocket":"forward",wpType:$("wpType").value,drawingNo:src.drawingNo,inputSource:src.text});saveHistory(h.slice(0,200));renderHistory();
+ const h=history();h.unshift({mat:r.material?r.material.note:"",date:new Date().toISOString(),start:r.startDate,cct:r.cct,branch:r.branch,branchLevel:r.branchLevel,qty:r.qty,qtyFactor:qf?Number(qf.factor):1,customer:r.customer,difficulty:`L${d.level} ${d.name}`,special:(r.specials.join(", ")||"None")+(r.repeat?" · Repeat order":""),preQtyLT:r.preQtyLT,lt:r.rocket?r.rocket.availableLT:total,etd:r.etd,plan:backward?"backward":r.rocket?"rocket":"forward",wpType:$("wpType").value,drawingNo:src.drawingNo,inputSource:src.text});saveHistory(h.slice(0,200));renderHistory();
 }
 
 // ---- Production capacity (PROTO CONTROL Tracker feed, schema assy-finder/capacity@1 — id kept for compatibility) ----
@@ -938,6 +949,7 @@ ${i===0?`<td rowspan="${master.difficulty.length}">${master.specials.map((s,j)=>
  $("branchMaster").innerHTML=`<table><thead><tr><th>Branch Count</th><th>Min</th><th>Max</th><th>Level</th></tr></thead><tbody>${master.branchLevels.map((r,i)=>`<tr><td>${esc(r.label)}</td><td><input data-br="min" data-i="${i}" type="number" min="0" value="${r.min}"></td><td><input data-br="max" data-i="${i}" type="number" min="0" value="${r.max??""}" placeholder="No limit"></td><td><select data-br="level" data-i="${i}">${master.difficulty.map(d=>`<option value="${d.level}" ${Number(r.level)===d.level?"selected":""}>Level ${d.level} — ${esc(d.name)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table>`;
  $("qtyFactorMaster").innerHTML=`<table><thead><tr><th>Range</th><th>Min Qty</th><th>Max Qty</th><th>Factor</th></tr></thead><tbody>${master.quantityFactors.map((r,i)=>`<tr><td>${esc(r.label)}</td><td><input data-qf="min" data-i="${i}" type="number" min="1" value="${r.min}"></td><td><input data-qf="max" data-i="${i}" type="number" min="1" value="${r.max??""}"></td><td><input data-qf="factor" data-i="${i}" type="number" min="0.01" step="0.01" value="${Number(r.factor).toFixed(2)}"></td></tr>`).join("")}</tbody></table>`;
  $("rocketProdDays").value=master.rocket.productionDays;
+ $("repeatLeadDays").value=master.repeatLeadDays;$("repeatDaysLabel").textContent=master.repeatLeadDays;
  bindMaster();
 }
 function bindMaster(){
