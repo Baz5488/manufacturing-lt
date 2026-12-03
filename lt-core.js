@@ -44,7 +44,10 @@
       {label:"11–50 pcs",min:11,max:50,factor:1.20},
       {label:"51–100 pcs",min:51,max:100,factor:1.30},
       {label:">100 pcs",min:101,max:null,factor:1.50}
-    ]
+    ],
+    // Rocket = customer's must-achieve ETD, counted back. productionDays: shortest production for a rushed order
+    // (cutting to finished goods, before special treatments), used for the Rocket minimum LT.
+    rocket: { productionDays: 7 }
   };
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -56,6 +59,7 @@
   function normalizeMaster(m) {
     if (!m.quantityFactors) m.quantityFactors = clone(DEFAULT_MASTER.quantityFactors);
     if (!m.branchLevels) m.branchLevels = clone(DEFAULT_MASTER.branchLevels);
+    if (!m.rocket || !(Number(m.rocket.productionDays) >= 1)) m.rocket = clone(DEFAULT_MASTER.rocket);
     if (!Array.isArray(m.addedSpecials)) m.addedSpecials = [];
     for (const [name, days] of ADDED_SPECIALS) {
       if (m.addedSpecials.includes(name)) continue;
@@ -121,6 +125,7 @@
       branch: toInt(p.branchCount ?? p.branch),
       qty: toInt(p.qty),
       startDate: typeof p.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.startDate) ? p.startDate : null,
+      rocketEtd: [p.rocketEtd, p.requiredEtd].find(v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) || null,
       specials: [],
       repeat: p.repeat === undefined || p.repeat === null ? null : p.repeat === true || /^(true|1|yes|y)$/i.test(String(p.repeat).trim()),
       source: p.source && typeof p.source === "object" ? p.source : null
@@ -143,8 +148,10 @@
   }
 
   /*
-   * inputs: { cct, branch, qty, customer, specials: [names], startDate, repeat }
+   * inputs: { cct, branch, qty, customer, specials: [names], startDate, repeat, rocketEtd }
    *   repeat: true = repeat order, the drawing is already broken down -> no drawing breakdown LT
+   *   rocketEtd: with the Rocket special, the customer's must-achieve ETD (required). Rocket is then planned
+   *     backward from that date (see rocketPlan) and Rocket's own days are not used in the standard LT.
    * returns { status: "ok" | "review" | "error", errors: [], ...breakdown }
    */
   function calcLeadTime(inputs, m) {
@@ -169,11 +176,16 @@
     const levelSource = customerLevel === branchLevel ? "customer & branch" : appliedLevel === customerLevel ? "customer" : "branch count";
 
     const specials = (inputs.specials || []).map(n => m.specials.find(s => s[0] === n)).filter(Boolean);
+    const isRocket = specials.some(s => String(s[0]).toLowerCase() === ROCKET);
+    if (isRocket && !/^\d{4}-\d{2}-\d{2}$/.test(inputs.rocketEtd || "")) return err("Rocket: enter the Rocket ETD (the customer's must-achieve date).");
+    if (isRocket && inputs.rocketEtd < startDate) return err("Rocket: the Rocket ETD is before the start date.");
+    // Rocket is a date, not a number of days: its days are left out of the standard LT.
+    const counted = specials.filter(s => String(s[0]).toLowerCase() !== ROCKET);
     // Buffers (positive days) are added before the quantity factor. Shortening treatments (negative days, e.g.
     // Rocket -14) come off after it, scaled by (2 - factor) and never below 0: a bigger lot is harder to rush
     // (factor 1.5 -> -7 days, factor 2.0 or more -> 0).
-    const specialDays = specials.reduce((s, x) => s + Math.max(0, Number(x[1])), 0);
-    const shortenDays = specials.reduce((s, x) => s + Math.min(0, Number(x[1])), 0);
+    const specialDays = counted.reduce((s, x) => s + Math.max(0, Number(x[1])), 0);
+    const shortenDays = counted.reduce((s, x) => s + Math.min(0, Number(x[1])), 0);
     const qf = findQtyFactor(m, qty);
 
     const result = {
@@ -184,6 +196,7 @@
       specials: specials.map(s => s[0]), specialDays, shortenDays, shortenScale: null, reductionDays: 0, qtyFactor: qf || null,
       preQtyLT: null, totalLT: null, etd: null
     };
+    if (isRocket) result.rocket = rocketPlan(m, result, inputs.rocketEtd);
     if (rule.baseDays === null || d.buffer === null || !qf) {
       result.status = "review";
       return result;
@@ -193,12 +206,43 @@
     result.reductionDays = Math.round(-shortenDays * result.shortenScale);
     result.totalLT = Math.max(1, Math.ceil(result.preQtyLT * Number(qf.factor)) - result.reductionDays);
     result.etd = addDays(startDate, result.totalLT);
-    // Rocket = must-achieve short-LT service: the ETD above (with Rocket's days) is the latest allowed date;
-    // an earlier ETD is better when capacity allows, but not before drawing breakdown + one production week.
-    if (result.specials.some(n => n.toLowerCase() === ROCKET)) {
-      result.rocket = { deadline: result.etd, floor: addDays(startDate, result.drawingDays + ROCKET_MIN_PRODUCTION_DAYS) };
+    if (result.rocket) {
+      const k = result.rocket;
+      k.standardLT = result.totalLT;
+      k.standardEtd = result.etd;
+      k.compression = Math.max(0, result.totalLT - k.availableLT); // days the standard LT must give up
+      if (k.status === "ok" && k.availableLT >= result.totalLT) k.status = "standard-ok";
+      result.etd = k.etd; // the Rocket ETD is the plan
     }
     return result;
+  }
+
+  /*
+   * Rocket = must-achieve ETD given by the customer. Count back from it:
+   *   available LT = Rocket ETD - start
+   *   minimum LT   = drawing breakdown + production (Master Data rocket.productionDays) + special-treatment days
+   *                  (queue time, difficulty buffer and quantity factor are what Rocket gives up)
+   * Latest dates, counted back from the ETD: production start = ETD - production - specials; drawing breakdown start =
+   * production start - drawing days (materials must be at the shop by the production start).
+   * status: "standard-ok" (the standard LT already fits; set by calcLeadTime), "ok" (fits only as Rocket),
+   *         "impossible" (available < minimum: earliestEtd is the first ETD Rocket can reach; shortDays = gap).
+   */
+  function rocketPlan(m, r, etd) {
+    const productionDays = Math.max(1, Math.round(Number(m.rocket && m.rocket.productionDays) || ROCKET_MIN_PRODUCTION_DAYS));
+    const makeDays = productionDays + r.specialDays;
+    const minLT = r.drawingDays + makeDays;
+    const availableLT = Math.round((isoToUTC(etd) - isoToUTC(r.startDate)) / 86400000);
+    const productionStartBy = addDays(etd, -makeDays);
+    return {
+      etd, deadline: etd, start: r.startDate, availableLT, minLT, productionDays, makeDays,
+      standardLT: null, standardEtd: null, compression: null,
+      slack: availableLT - minLT, shortDays: Math.max(0, minLT - availableLT),
+      status: availableLT >= minLT ? "ok" : "impossible",
+      earliestEtd: addDays(r.startDate, minLT),
+      productionStartBy, drawingStartBy: addDays(productionStartBy, -r.drawingDays),
+      // capacity search window: from the earliest finish (start + minimum LT) to the Rocket ETD
+      floor: addDays(r.startDate, minLT)
+    };
   }
 
   /*
@@ -311,12 +355,19 @@
       candidates.push({ etd: utcToIso(day), booked, carriedIn, free, fits: free >= need });
     }
     const suggested = candidates.find(c => c.fits) || null;
-    const last = candidates[candidates.length - 1];
+    // Overloaded: exchange in the week that needs the least CCT moved out (latest such week on a tie).
+    let exchange = null;
+    if (!suggested) {
+      for (const c of candidates) {
+        const short = Math.max(0, need - c.free);
+        if (!exchange || short <= exchange.shortBy) exchange = { etd: c.etd, shortBy: short, free: c.free, carriedIn: c.carriedIn };
+      }
+    }
     return Object.assign(base, {
       status: suggested ? "ok" : "short",
       daysEarlier: suggested ? Math.round((deadline - isoToUTC(suggested.etd)) / 86400000) : 0,
-      shortBy: suggested ? 0 : Math.max(0, need - last.free),
-      suggested, candidates
+      shortBy: exchange ? exchange.shortBy : 0,
+      exchange, suggested, candidates
     });
   }
 
@@ -1038,6 +1089,104 @@
     };
   }
 
-  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, planCapacity, planRocket, planBackward, addDays, nextWorkday, addWorkdays,
+
+  /*
+   * Recalibrate the master data from past finished orders (Tracker feed `leadTimes`:
+   * [{ lt: actual days start -> FG, req: customer's requested days (optional), cct, qty, c: customer (optional), t: WP type }]).
+   * Keeps the formula LT = (Base + Drawing + Difficulty buffer + Specials) x Qty factor and fits:
+   *   - Base days per CCT range (target quantile of the implied base, never decreasing with CCT),
+   *   - Qty factors per quantity range (the first range keeps its factor; never decreasing with qty),
+   *   - a suggested customer level (difficulty buffer closest to the customer's typical extra days).
+   * Branch count and specials of past orders are not known: drawing days of the CCT range and the customer's level are used.
+   * opts: { target: "median" | "safe" | "request", minOrders: 5 }
+   *   median = what orders usually take, safe = 75% of orders finish within it, request = what customers ask for.
+   */
+  function quantileOf(values, q) {
+    const v = values.slice().sort((a, b) => a - b);
+    if (!v.length) return null;
+    const p = (v.length - 1) * q, lo = Math.floor(p), hi = Math.ceil(p);
+    return v[lo] + (v[hi] - v[lo]) * (p - lo);
+  }
+  function calibrate(leadTimes, m, opts) {
+    const o = Object.assign({ target: "median", minOrders: 5 }, opts || {});
+    const q = o.target === "safe" ? 0.75 : 0.5;
+    const custLevel = name => { const c = name ? findCustomer(m, name) : null; return c ? Number(c[1]) : null; };
+    const bufferOf = lvl => { const d = lvl === null ? null : findDifficulty(m, lvl); return d && d.buffer !== null ? Number(d.buffer) : 0; };
+    const rows = (Array.isArray(leadTimes) ? leadTimes : []).map(x => {
+      const cct = Number(x && x.cct), qty = Number(x && x.qty), lt = Number(x && x.lt), req = Number(x && x.req);
+      if (!(cct >= 1) || !(qty >= 1) || !(lt >= 1)) return null;
+      const ci = m.cct.findIndex(r => inRange(cct, r)), qi = m.quantityFactors.findIndex(r => inRange(qty, r));
+      if (ci < 0 || qi < 0) return null;
+      const lvl = custLevel(x.c);
+      return { cct, qty, lt, req: req >= 1 ? req : null, c: x.c || null, lvl, ci, qi, fixed: m.cct[ci].drawingDays + bufferOf(lvl),
+        target: o.target === "request" ? (req >= 1 ? req : null) : lt };
+    }).filter(Boolean);
+    const used = rows.filter(r => r.target !== null);
+    const base = m.cct.map(r => r.baseDays), factor = m.quantityFactors.map(r => Number(r.factor));
+    const formulaOf = (r, b, f) => b[r.ci] === null ? null : (b[r.ci] + r.fixed) * f[r.qi];
+    // Alternate: bases given factors, then factors given bases.
+    for (let it = 0; it < 4; it++) {
+      m.cct.forEach((rule, i) => {
+        const v = used.filter(r => r.ci === i).map(r => r.target / factor[r.qi] - r.fixed);
+        if (v.length >= o.minOrders && rule.baseDays !== null) base[i] = Math.max(0, Math.round(quantileOf(v, q)));
+      });
+      for (let i = 1; i < base.length; i++) if (base[i] !== null && base[i - 1] !== null) base[i] = Math.max(base[i], base[i - 1]);
+      m.quantityFactors.forEach((rule, i) => {
+        if (i === 0) return;
+        const v = used.filter(r => r.qi === i && base[r.ci] !== null && base[r.ci] + r.fixed > 0).map(r => r.target / (base[r.ci] + r.fixed));
+        if (v.length >= o.minOrders) factor[i] = Math.round(quantileOf(v, 0.5) * 100) / 100;
+      });
+      for (let i = 1; i < factor.length; i++) factor[i] = Math.max(factor[i], factor[i - 1]);
+    }
+    const score = (b, f, key) => {
+      const e = used.map(r => { const lt = formulaOf(r, b, f); return lt === null ? null : Math.ceil(lt) - r[key]; }).filter(v => v !== null && !Number.isNaN(v));
+      const abs = e.map(Math.abs);
+      return { n: e.length, bias: e.length ? Math.round(quantileOf(e, 0.5)) : null, mae: e.length ? Math.round(abs.reduce((s, v) => s + v, 0) / e.length) : null,
+        within7: e.length ? Math.round(100 * abs.filter(v => v <= 7).length / e.length) : null };
+    };
+    // How often the formula would promise no later than the customer asked (orders with a request).
+    const meets = (b, f) => { const w = rows.filter(r => r.req !== null && formulaOf(r, b, f) !== null); return w.length ? Math.round(100 * w.filter(r => Math.ceil(formulaOf(r, b, f)) <= r.req).length / w.length) : null; };
+    const oldBase = m.cct.map(r => r.baseDays), oldFactor = m.quantityFactors.map(r => Number(r.factor));
+    const bands = m.cct.map((rule, i) => {
+      const g = rows.filter(r => r.ci === i), med = k => { const v = g.map(r => r[k]).filter(v => v !== null); return v.length ? Math.round(quantileOf(v, 0.5)) : null; };
+      const f = g.map(r => formulaOf(r, oldBase, oldFactor)).filter(v => v !== null);
+      return { label: rule.label, n: g.length, nTarget: used.filter(r => r.ci === i).length, actual: med("lt"), fast: g.length ? Math.round(quantileOf(g.map(r => r.lt), 0.25)) : null,
+        request: med("req"), formula: f.length ? Math.round(quantileOf(f, 0.5)) : null, baseDays: oldBase[i], suggested: base[i], changed: base[i] !== oldBase[i] };
+    });
+    const qtyBands = m.quantityFactors.map((rule, i) => ({ label: rule.label, n: used.filter(r => r.qi === i).length, factor: oldFactor[i], suggested: factor[i], changed: factor[i] !== oldFactor[i] }));
+    // Customer level: typical extra days over the fitted formula without a buffer -> closest difficulty buffer.
+    const customers = [];
+    const names = [...new Set(used.map(r => r.c).filter(Boolean))];
+    for (const name of names) {
+      const c = findCustomer(m, name); if (!c) continue;
+      const g = used.filter(r => r.c === name && base[r.ci] !== null);
+      if (g.length < o.minOrders) continue;
+      const extra = Math.round(quantileOf(g.map(r => r.target / factor[r.qi] - base[r.ci] - m.cct[r.ci].drawingDays), q));
+      const levels = m.difficulty.filter(d => d.buffer !== null);
+      const best = levels.reduce((a, d) => (!a || Math.abs(d.buffer - extra) < Math.abs(a.buffer - extra) ? d : a), null);
+      customers.push({ name: c[0], n: g.length, level: Number(c[1]), extraDays: extra, suggested: best ? best.level : Number(c[1]), changed: best && best.level !== Number(c[1]) });
+    }
+    const keyOf = o.target === "request" ? "req" : "lt";
+    return {
+      target: o.target, quantile: q, orders: rows.length, used: used.length, withRequest: rows.filter(r => r.req !== null).length,
+      bands, qtyBands, customers,
+      before: Object.assign(score(oldBase, oldFactor, keyOf), { meetsRequest: meets(oldBase, oldFactor) }),
+      after: Object.assign(score(base, factor, keyOf), { meetsRequest: meets(base, factor) }),
+      // customers usually ask for less than even the fastest quarter of real orders: parameters alone cannot close it
+      gap: (() => { const r = rows.filter(x => x.req !== null); if (r.length < o.minOrders) return null;
+        const req = Math.round(quantileOf(r.map(x => x.req), 0.5)), fast = Math.round(quantileOf(rows.map(x => x.lt), 0.25)), med = Math.round(quantileOf(rows.map(x => x.lt), 0.5));
+        return { request: req, actual: med, fast, belowFast: req < fast }; })()
+    };
+  }
+  /** A copy of the master data with the calibration applied (customers only when withCustomers). */
+  function applyCalibration(m, cal, withCustomers) {
+    const out = clone(m);
+    cal.bands.forEach((b, i) => { if (b.changed && out.cct[i] && out.cct[i].baseDays !== null) { out.cct[i].baseDays = b.suggested; out.cct[i].baseWeeks = Math.round(b.suggested / 7 * 10) / 10; } });
+    cal.qtyBands.forEach((b, i) => { if (b.changed && out.quantityFactors[i]) out.quantityFactors[i].factor = b.suggested; });
+    if (withCustomers) cal.customers.forEach(c => { if (!c.changed) return; const x = findCustomer(out, c.name); if (x) x[1] = c.suggested; });
+    return out;
+  }
+
+  return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, rocketPlan, calibrate, applyCalibration, planCapacity, planRocket, planBackward, addDays, nextWorkday, addWorkdays,
     MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, invoiceMode, invoiceCarrier, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });

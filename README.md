@@ -332,3 +332,19 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - **Right column**: **Materials & Capacity**, with material readiness, the production capacity check, past orders like this and the Tracker booking. Before a calculation it shows a short hint.
 - The page is wider on large screens (up to 1400 px), so the material table has room.
 - On phones everything stacks: inputs → lead time → materials & capacity, with no sideways scrolling. Wide tables scroll inside their own box.
+
+## V3.25 update — Rocket counted back from the customer's ETD; recalibrate from past orders
+- **Rocket is a date, not −14 days.** Ticking Rocket shows a **🚀 Rocket ETD** field for the customer's must-achieve date (required). *Plan From* is hidden, and the start date is the order date (default today).
+  - **Available LT** = Rocket ETD − start date. It is shown as the big number, with the standard LT beside it.
+  - **Rocket minimum LT** = drawing breakdown + **Rocket production days** (Master Data, default 7) + special-treatment days. Rocket gives up the queue time, the difficulty buffer and the quantity factor.
+  - Verdict: *standard LT already fits*, *achievable as Rocket* (slack days, and how many days of the standard LT must be given up), or *cannot be achieved* (days short, and the earliest Rocket ETD = start + minimum).
+  - **Counted back**: drawing breakdown must start by, materials at the shop and production start by, and the Rocket ETD. Passed dates are shown in red.
+  - Material readiness for Rocket uses the latest production start as the date materials are needed. Late parts say by how many days the Rocket ETD is missed.
+  - Rocket's days in the special-treatment list are no longer used, and neither is the (2 − factor) scaling for Rocket.
+- **Overloaded capacity → exchange.** When no week from start + minimum to the Rocket ETD has room, the Rocket box names the ETD week that needs the **least exchange** and the CCT to move out (backlog carried into that week is shown). **FIND ASSYs TO EXCHANGE** opens the Tracker for that week and CCT, instead of the deadline week.
+- **Master Data → Recalibrate from past orders**: fits the parameters to the Tracker's finished orders (`leadTimes`). The formula is unchanged.
+  - Target: *typical actual LT* (median), *safe actual LT* (75% of orders faster) or *what customers ask for* (median requested LT).
+  - Suggests **Base days** per CCT range, **Quantity factors** (the 1 pc factor stays fixed) and **customer levels** when the feed has customer names. A range with fewer orders than the minimum (default 5) is kept. Base days never go down as CCT rises, and factors never go down as qty rises.
+  - Shows the current vs suggested error, the share within ±7 days, and the share within the customer's request. It also warns when customers usually ask for less than even the fastest quarter of real orders, because parameters cannot close that gap.
+  - **Apply suggested values** keeps the previous master data for **Undo last calibration**.
+- Core: `calcLeadTime(inputs)` takes `inputs.rocketEtd` (required with Rocket) and returns `rocket: { etd, availableLT, minLT, standardLT, compression, slack, shortDays, status, earliestEtd, productionStartBy, drawingStartBy, floor, makeDays }`. Also new: `LTCore.rocketPlan`, `LTCore.calibrate(leadTimes, master, { target, minOrders })` and `LTCore.applyCalibration(master, cal, withCustomers)`. `planRocket` returns `exchange: { etd, shortBy, free, carriedIn }`. Input JSON and links accept `rocketEtd` (alias `requiredEtd`). Master data gets `rocket: { productionDays }`.

@@ -80,6 +80,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div class="mini"><small>Difficulty Buffer</small><b id="customerBuffer">—</b></div>
 </div>
 <div class="field" style="margin-top:15px"><label>Special Treatment</label><div class="checks" id="specials"></div></div>
+<div class="field" id="rocketField" style="display:none"><label>🚀 Rocket ETD <span class="muted">(the customer's must-achieve date — the lead time is counted back from it)</span></label><input id="rocketEtd" type="date"></div>
 <div class="field"><label class="check" style="font-weight:600"><input type="checkbox" id="repeatOrder"><span><b>Repeat order</b> — drawing already broken down, no drawing breakdown LT</span></label></div>
 <div class="field"><label>Plan From</label><select id="planMode"><option value="forward">Start date → ETD</option><option value="backward">Required ETD → latest start date</option></select></div>
 <div class="field" id="startField"><label>Manufacturing Start Date</label><input id="startDate" type="date"></div>
@@ -141,6 +142,18 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div class="card" style="margin-top:14px">
 <h2>Difficulty Buffers & Special Treatments</h2>
 <div class="master-table" id="bufferMaster"></div>
+<div class="field" style="margin-top:12px;max-width:520px"><label>🚀 Rocket production days <span class="muted">(shortest production, cutting → FG, for a rushed order)</span></label><input id="rocketProdDays" type="number" min="1" step="1">
+<div class="muted">Rocket uses the customer's ETD, not a number of days. Rocket minimum LT = drawing breakdown + these days + special-treatment days. Rocket's days in the list above are not used.</div></div>
+</div>
+<div class="card" style="margin-top:14px">
+<h2>Recalibrate from past orders</h2>
+<p class="muted">Fits Base Days (per CCT range), Quantity Factors and, if you choose, customer levels to the orders the Tracker has seen finish (first day in PRIORITES BARU → DATE TO FG, last 12 months). The formula stays the same; only the numbers change. Needs the Tracker link above. Branch count and special treatments of past orders are not known, so the fit uses the drawing days of the CCT range and each customer's level.</p>
+<div class="form-row">
+<div class="field"><label>Fit the formula to</label><select id="calTarget"><option value="median">Typical actual LT — half of past orders were faster (median)</option><option value="safe">Safe actual LT — 3 of 4 past orders were faster (75%)</option><option value="request">What customers ask for (median requested LT)</option></select></div>
+<div class="field"><label>Minimum orders per range</label><input id="calMin" type="number" min="3" step="1" value="5"></div>
+</div>
+<div class="actions"><button class="secondary" id="calRun">Analyse past orders</button></div>
+<div id="calResult"></div>
 </div>
 <div class="card" style="margin-top:14px">
 <h2>Branch Count Levels</h2>
@@ -212,7 +225,9 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div class="card">
 <h2>Calculation Formula</h2>
 <p><b>Manufacturing LT = (Base LT + Drawing Breakdown LT + Difficulty Buffer + Special Treatment Buffer) × Quantity Factor − Short-LT reduction</b></p>
-<p class="muted">Short-LT reduction = days of shortening treatments (negative days, e.g. Rocket −14) × (2 − Quantity Factor), never below 0: a bigger lot is harder to rush (factor 1.5 → −7 days).</p>
+<p class="muted">Short-LT reduction = days of shortening treatments with negative days × (2 − Quantity Factor), never below 0: a bigger lot is harder to rush (factor 1.5 → −7 days). Rocket is not one of them any more (see below).</p>
+<p><b>🚀 Rocket = the customer's must-achieve ETD, counted back</b></p>
+<p class="muted">Available LT = Rocket ETD − start date. Rocket minimum LT = drawing breakdown + Rocket production days (Master Data, default 7) + special-treatment days. Rocket gives up the queue time, difficulty buffer and quantity factor of the standard LT. Achievable when available ≥ minimum; otherwise the earliest Rocket ETD is start + minimum. Counted back: production (and materials at the shop) must start by ETD − production − specials, drawing breakdown by that date − drawing days. The capacity check looks at the weeks from start + minimum to the Rocket ETD; when all are full, it names the week needing the least exchange and how many CCT to move out.</p>
 <p><b>Applied Difficulty Level = higher of Customer Level and Branch Count Level</b></p>
 <p><b>ETD = Manufacturing Start Date + Total Manufacturing LT</b></p>
 <p class="muted">Version 2.6. Calendar days are used for ETD calculation. CCT above 1,000 and Level 5 require advance discussion.</p>
@@ -241,10 +256,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.24 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.25 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.24"></script>
+<script src="lt-core.js?v=3.25"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -264,7 +279,8 @@ function saveHistory(h){localStorage.setItem(HIST,JSON.stringify(h))}
 const $=id=>document.getElementById(id);
 function init(){
  $("startDate").value=localISODate(new Date());
- $("planMode").onchange=()=>{const b=$("planMode").value==="backward";$("startField").style.display=b?"none":"";$("requiredField").style.display=b?"":"none"};
+ $("planMode").onchange=planFields;
+ $("specials").addEventListener("change",planFields);
  document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
  $("customer").onchange=customerInfo;
  $("branch").oninput=customerInfo;
@@ -299,15 +315,28 @@ function init(){
  $("loadInvoiceDir").onchange=loadInvoices;$("loadInvoiceFiles").onchange=loadInvoices;
  $("clearInvoices").onclick=()=>{try{localStorage.removeItem(MATKEY.invoices)}catch(e){}renderMaterialData()};
  for(const [id,k] of [["airDays","air"],["seaDays","sea"],["kweDays","kwe"],["receiveDays","receive"]]){$(id).value=shipDays()[k];$(id).onchange=()=>{const d=shipDays();d[k]=Math.max(0,Math.round(Number($(id).value)||0));try{localStorage.setItem(MATKEY.shipDays,JSON.stringify(d))}catch(e){}$(id).value=d[k];renderMaterialData()}}
+ $("rocketProdDays").onchange=()=>{master.rocket={productionDays:Math.max(1,Math.round(Number($("rocketProdDays").value)||7))};saveMaster();renderAll()};
+ $("calRun").onclick=runCalibration;
  renderAll(); renderHistory(); renderDefaultStatus(); renderMaterialData();
  prefillFromURL();
+}
+// Rocket: the customer's ETD is fixed, counted back from the start date; Plan From does not apply.
+function isRocketTicked(){return [...document.querySelectorAll("#specials input:checked")].some(x=>String(master.specials[Number(x.dataset.i)]?.[0]).toLowerCase()==="rocket")}
+function planFields(){
+ const rocket=isRocketTicked(),b=!rocket&&$("planMode").value==="backward";
+ $("rocketField").style.display=rocket?"":"none";
+ $("planMode").closest(".field").style.display=rocket?"none":"";
+ $("startField").style.display=b?"none":"";$("requiredField").style.display=b?"":"none";
+ $("startField").querySelector("label").textContent=rocket?"Start date (order received / today)":"Manufacturing Start Date";
+ if(rocket&&!$("rocketEtd").value&&/^\d{4}-\d{2}-\d{2}$/.test($("requiredEtd").value))$("rocketEtd").value=$("requiredEtd").value;
 }
 function showTab(id){document.querySelectorAll(".panel").forEach(x=>x.classList.remove("active"));$(id).classList.add("active");document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("active",x.dataset.tab===id))}
 function renderAll(){renderInputs();renderMaster()}
 function renderInputs(){
  const keepCustomer=$("customer").value,keepSpecials=new Set([...document.querySelectorAll("#specials input:checked")].map(x=>master.specials[Number(x.dataset.i)]?.[0]));
  $("customer").innerHTML='<option value="">-- Select customer --</option>'+master.customers.map(x=>`<option>${esc(x[0])}</option>`).join("");
- $("specials").innerHTML=master.specials.map((x,i)=>`<label class="check"><input type="checkbox" data-i="${i}" ${keepSpecials.has(x[0])?"checked":""}> ${esc(x[0])} <span class="muted">(${signedDays(x[1])})</span></label>`).join("");
+ $("specials").innerHTML=master.specials.map((x,i)=>`<label class="check"><input type="checkbox" data-i="${i}" ${keepSpecials.has(x[0])?"checked":""}> ${esc(x[0])} <span class="muted">(${String(x[0]).toLowerCase()==="rocket"?"must-achieve ETD":signedDays(x[1])})</span></label>`).join("");
+ planFields();
  if(master.customers.some(x=>x[0]===keepCustomer))$("customer").value=keepCustomer;
  customerInfo();
 }
@@ -327,11 +356,11 @@ function customerInfo(){
 function readInputs(){
  const n=id=>{const v=$(id).value;return v===""?null:Number(v)};
  return {cct:n("cct"),branch:n("branch"),qty:n("qty"),customer:$("customer").value,startDate:$("startDate").value,
-  specials:[...document.querySelectorAll("#specials input:checked")].map(x=>master.specials[Number(x.dataset.i)][0]),repeat:$("repeatOrder").checked};
+  specials:[...document.querySelectorAll("#specials input:checked")].map(x=>master.specials[Number(x.dataset.i)][0]),repeat:$("repeatOrder").checked,rocketEtd:$("rocketEtd").value||null};
 }
 function calculate(){
  $("inputNotice").innerHTML="";$("resultNotice").innerHTML="";$("bookingNotice").innerHTML="";$('dateBox').style.display="none";$("capacityBox").innerHTML="";$("pastBox").innerHTML="";$("materialBox").innerHTML="";$("checksEmpty").style.display="none";capacityRun++;
- const backward=$("planMode").value==="backward",today=localISODate(new Date()),inputs=readInputs();
+ const today=localISODate(new Date()),inputs=readInputs(),backward=$("planMode").value==="backward"&&!isRocketTicked();
  const booking=bookingIntent();
  if(booking&&booking.error)return notice("inputNotice",booking.error,"bad");
  if(backward){
@@ -351,7 +380,9 @@ function calculate(){
  if(r.status==="review"){
   $("totalDays").textContent="REVIEW";$('totalWeeks').textContent="Advance discussion required";$("preQtyLT").textContent="—";$("qtyFactor").textContent=qf?`${qf.factor.toFixed(2)}×`:"Discuss";$("sumLT").textContent="—";
   if(booking)notice("bookingNotice","Not recorded in the Tracker — there is no ETD to book for this combination.","warn");
-  return notice("resultNotice","⚠️ Normal ETD cannot be calculated for this combination.","warn");
+  notice("resultNotice","⚠️ Normal ETD cannot be calculated for this combination."+(r.rocket?" The Rocket count-back below still applies.":""),"warn");
+  if(r.rocket){$("dateBox").style.display="block";renderRocketPlan(r)}
+  return;
  }
  const total=r.totalLT;
  $("preQtyLT").textContent=`${r.preQtyLT} days`;$("qtyFactor").textContent=`${Number(qf.factor).toFixed(2)}× (${qf.label})`;
@@ -366,15 +397,16 @@ function calculate(){
   $("etd").textContent=late?`Start today → ETD ${formatDate(new Date(LTCore.addDays(today,total)+"T00:00:00"))}`:formatDate(new Date(r.backward.latestStart+"T00:00:00"));
   $("dateBox").className="notice "+(late?"bad":"good");
  }else{
-  $("etd").textContent=formatDate(new Date(r.etd+"T00:00:00"));$("etdLabel").textContent=r.rocket?"🚀 Rocket ETD — must achieve (earlier if capacity allows)":"Estimated ETD";
+  $("etd").textContent=formatDate(new Date(r.etd+"T00:00:00"));$("etdLabel").textContent="Estimated ETD";
   $("dateBox").className="notice good";
  }
  $("dateBox").style.display="block";
  notice("resultNotice",`✓ ${esc(r.customer)}: customer L${r.customerLevel}, branch ${r.branch} → L${r.branchLevel}, applied Level ${d.level} (${esc(d.name)}), Qty ${r.qty}, factor ${Number(qf.factor).toFixed(2)}×${r.repeat?", repeat order (no drawing breakdown)":""}. Calculation completed.`,"good");
+ if(r.rocket)renderRocketPlan(r);
  checkMaterialReadiness(r);
  checkCapacity(r);
  const src=sourceSummary();
- const h=history();h.unshift({mat:r.material?r.material.note:"",date:new Date().toISOString(),start:r.startDate,cct:r.cct,branch:r.branch,branchLevel:r.branchLevel,qty:r.qty,qtyFactor:Number(qf.factor),customer:r.customer,difficulty:`L${d.level} ${d.name}`,special:(r.specials.join(", ")||"None")+(r.repeat?" · Repeat order":""),preQtyLT:r.preQtyLT,lt:total,etd:r.etd,plan:backward?"backward":"forward",wpType:$("wpType").value,drawingNo:src.drawingNo,inputSource:src.text});saveHistory(h.slice(0,200));renderHistory();
+ const h=history();h.unshift({mat:r.material?r.material.note:"",date:new Date().toISOString(),start:r.startDate,cct:r.cct,branch:r.branch,branchLevel:r.branchLevel,qty:r.qty,qtyFactor:Number(qf.factor),customer:r.customer,difficulty:`L${d.level} ${d.name}`,special:(r.specials.join(", ")||"None")+(r.repeat?" · Repeat order":""),preQtyLT:r.preQtyLT,lt:r.rocket?r.rocket.availableLT:total,etd:r.etd,plan:backward?"backward":r.rocket?"rocket":"forward",wpType:$("wpType").value,drawingNo:src.drawingNo,inputSource:src.text});saveHistory(h.slice(0,200));renderHistory();
 }
 
 // ---- Production capacity (PROTO CONTROL Tracker feed, schema assy-finder/capacity@1 — id kept for compatibility) ----
@@ -433,7 +465,7 @@ function fmtNum(n){return Math.round(Number(n)||0).toLocaleString("en-US")}
 function wpLabel(wp){return !wp?"all WP types":wp.includes("+")?`WP types ${wp.split("+").join(" + ")} combined`:`WP type ${wp}`}
 function checkCapacity(r){
  const run=capacityRun, box=$("capacityBox"), wp=$("wpType").value, need=r.cct*r.qty;
- if(!capacityUrl()){box.innerHTML=r.rocket?`<div class="cap"><h3>🚀 Rocket</h3><div>Must be delivered by <b>${formatDate(new Date(r.rocket.deadline+"T00:00:00"))}</b>.</div><p class="muted">Earlier is better when capacity allows (not before ${formatDate(new Date(r.rocket.floor+"T00:00:00"))} = drawing breakdown + 1 production week). Add the Tracker link in Master Data → Production Capacity to find the earliest free ETD.</p></div>`:'<p class="muted" style="margin-top:10px">Capacity check off — add the Tracker link in Master Data → Production Capacity.</p>';return}
+ if(!capacityUrl()){box.innerHTML=r.rocket?`<div class="cap"><h3>🚀 Rocket</h3><div>Must be delivered by <b>${formatDate(new Date(r.rocket.deadline+"T00:00:00"))}</b>.</div><p class="muted">Add the Tracker link in Master Data → Production Capacity to check the load of the weeks up to it and, when they are full, which ASSYs to exchange.</p></div>`:'<p class="muted" style="margin-top:10px">Capacity check off — add the Tracker link in Master Data → Production Capacity.</p>';return}
  box.innerHTML='<div class="cap muted">Checking production capacity…</div>';
  fetchCapacity(false).then(feed=>{
   if(run!==capacityRun)return;
@@ -503,20 +535,46 @@ function backwardCapacity(r,feed,need,wp){
  recordBooking(r,capEtd,note);
 }
 
-// Rocket: the formula ETD is the must-achieve date; suggest the earliest ETD with free capacity before it.
+// Rocket = the customer's must-achieve ETD. Count back: available LT vs the Rocket minimum LT, and the latest dates.
+function renderRocketPlan(r){
+ const k=r.rocket,fd=d=>formatDate(new Date(d+"T00:00:00")),today=localISODate(new Date());
+ $("totalDays").textContent=`${k.availableLT} DAYS`;
+ $("totalWeeks").textContent=`🚀 available to the Rocket ETD (≈ ${(k.availableLT/7).toFixed(1)} weeks)${k.standardLT!==null?` · standard LT ${k.standardLT} days`:""}`;
+ const verdict=k.status==="standard-ok"?`<div class="yes">✓ The standard LT (${k.standardLT} days) already fits — Rocket is not needed for this date.</div>`
+  :k.status==="ok"?`<div class="yes">✓ Achievable as Rocket — ${k.slack} day(s) of slack over the Rocket minimum.</div>${k.compression?`<div class="muted">Rocket gives up ${k.compression} day(s) of the standard LT (queue, difficulty buffer and quantity factor): the order must jump the queue.</div>`:""}`
+  :`<div class="no">✕ Cannot be achieved — the Rocket minimum is ${k.minLT} days, only ${k.availableLT} available (short ${k.shortDays} day(s)). Earliest Rocket ETD: <b>${fd(k.earliestEtd)}</b>. Agree that date, or shorten the drawing breakdown / split the lot.</div>`;
+ const late=d=>d<today?`<span class="no">${fd(d)} — already passed</span>`:`<b>${fd(d)}</b>`;
+ $("etdLabel").textContent="🚀 Rocket ETD — must achieve";
+ $("etd").textContent=fd(k.etd);
+ $("dateBox").className="notice "+(k.status==="impossible"?"bad":"good");
+ $("resultNotice").insertAdjacentHTML("beforeend",`<div class="cap"><h3>🚀 Rocket — counted back from the ETD</h3>${verdict}
+  <table style="margin-top:8px">
+  <tr><td>Available LT <span class="muted">(start ${fd(k.start)} → Rocket ETD)</span></td><td class="right"><b>${k.availableLT} days</b></td></tr>
+  <tr><td>Rocket minimum LT <span class="muted">(drawing ${r.drawingDays}${r.repeat?" — repeat order":""} + production ${k.productionDays}${r.specialDays?` + special treatments ${r.specialDays}`:""})</span></td><td class="right">${k.minLT} days</td></tr>
+  ${k.standardLT!==null?`<tr><td>Standard LT <span class="muted">(formula, ETD ${fd(k.standardEtd)})</span></td><td class="right">${k.standardLT} days</td></tr>`:""}
+  <tr><td>Drawing breakdown must start by</td><td class="right">${r.drawingDays?late(k.drawingStartBy):"— (repeat order)"}</td></tr>
+  <tr><td>Materials at the shop &amp; production start by</td><td class="right">${late(k.productionStartBy)}</td></tr>
+  <tr><td>Rocket ETD</td><td class="right"><b>${fd(k.etd)}</b></td></tr>
+  </table></div>`);
+}
+
+// Rocket: the customer's ETD is the must-achieve date; suggest the earliest ETD with free capacity up to it,
+// and when every week is full, the week needing the least exchange.
 function rocketCapacity(r,feed,need,wp){
- const matDelay=r.material?r.material.delayDays:0,floor=matDelay?LTCore.addDays(r.rocket.floor,matDelay):r.rocket.floor;
+ const ready=r.material&&r.material.ref,late=ready&&LTCore.addDays(ready,r.rocket.makeDays)>r.rocket.floor,floor=late?LTCore.addDays(ready,r.rocket.makeDays):r.rocket.floor;
  const box=$("capacityBox"),p=LTCore.planRocket(feed,{load:need,wpType:wp,floor,deadline:r.rocket.deadline});
  const typeLabel=wpLabel(wp),fd=d=>formatDate(new Date(d+"T00:00:00"));
  let head,note,capEtd="";
  if(p.status==="no-capacity"){head=`<div class="no">No past capacity for ${esc(typeLabel)} — keep the Rocket ETD ${fd(p.deadline)} and check the load by hand.</div>`;note="Rocket: no capacity data";}
- else if(p.status==="short"){head=`<div>Rocket ETD (must achieve)</div><div class="etd2">${fd(p.deadline)}</div><div class="no">⚠️ Capacity short by ${fmtNum(p.shortBy)} CCT in that week. ${p.need>p.capacity?`The order alone (${fmtNum(p.need)} CCT) is more than one week's capacity (${fmtNum(p.capacity)}): split it over the weeks before the Rocket ETD.`:"Move other items to make room: Rocket is a must-achieve service."}</div>`+
-  (exchangeLink(p,wp)?`<p style="margin:10px 0 4px"><a class="exchange-btn" href="${esc(exchangeLink(p,wp))}" target="_blank" rel="noopener">🔁 FIND ASSYs TO EXCHANGE</a> <span class="muted">opens the Tracker with the ASSYs that could take a later ETD</span></p>`
-   :`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, add the Tracker page link in Master Data → Production Capacity.</p>`);note=`Rocket: short ${fmtNum(p.shortBy)} CCT`;capEtd=p.deadline;}
+ else if(p.status==="short"){const x=p.exchange,link=exchangeLink({deadline:x.etd,shortBy:x.shortBy,need:p.need},wp);
+  head=`<div>Rocket ETD (must achieve)</div><div class="etd2">${fd(p.deadline)}</div><div class="no">⚠️ Capacity overloaded: no week up to the Rocket ETD has ${fmtNum(p.need)} CCT free. ${p.need>p.capacity?`The order alone (${fmtNum(p.need)} CCT) is more than one week's capacity (${fmtNum(p.capacity)}): split it over the weeks before the Rocket ETD and exchange in each.`:"Rocket is must-achieve: exchange — move other ASSYs to a later ETD."}</div>
+  <div style="margin-top:8px">Exchange in the ETD week of <b>${fd(x.etd)}</b> — move out at least <b>${fmtNum(x.shortBy)} CCT</b>${x.carriedIn>0?` <span class="muted">(this week also carries ${fmtNum(x.carriedIn)} CCT of backlog)</span>`:""}. It is the week up to the Rocket ETD that needs the least exchange.</div>`+
+  (link?`<p style="margin:10px 0 4px"><a class="exchange-btn" href="${esc(link)}" target="_blank" rel="noopener">🔁 FIND ASSYs TO EXCHANGE</a> <span class="muted">opens the Tracker with the ASSYs (ETD up to ${fd(x.etd)}, customer due date at least 7 days later) that can take a later ETD</span></p>`
+   :`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, add the Tracker page link in Master Data → Production Capacity.</p>`);note=`Rocket: exchange ${fmtNum(x.shortBy)} CCT on ${x.etd}`;capEtd=x.etd;}
  else{head=`<div>Rocket ETD — earliest with free capacity</div><div class="etd2">${fd(p.suggested.etd)}</div><div class="muted">${p.daysEarlier>0?`${p.daysEarlier} days before the standard Rocket ETD (${fd(p.deadline)}).`:`On the standard Rocket ETD; earlier weeks are full.`}</div>`;note=p.daysEarlier>0?`Rocket: ${p.daysEarlier} days early`:"Rocket: on standard ETD";capEtd=p.suggested.etd;}
  const rows=p.candidates.map(c=>`<tr class="${p.suggested&&c.etd===p.suggested.etd?"pick":""}"><td>${fd(c.etd)}${c.etd===p.deadline?" <span class=\"muted\">(Rocket ETD)</span>":""}</td><td class="right">${bookedCell(c)}</td><td class="right">${fmtNum(c.free)}</td><td class="${c.fits?"yes":"no"}">${c.fits?"✓ fits":"✕ full"}</td></tr>`).join("");
  box.innerHTML=`<div class="cap"><h3>🚀 Rocket · production capacity · ${esc(typeLabel)}</h3>${head}
-  <p class="muted">Searched from ${fd(p.floor)} (start + ${r.repeat?"no drawing breakdown (repeat order)":`drawing breakdown ${r.drawingDays} days`} + 1 production week${matDelay?` + ${matDelay} day(s) waiting for materials`:""}) to the Rocket ETD. This order needs <b>${fmtNum(need)} CCT</b> (CCT ${r.cct} × Qty ${r.qty}). Capacity ${fmtNum(p.capacity)} CCT/week (${esc(p.stat)} of ${feed.activeWeeks} week(s) of FG data).</p>
+  <p class="muted">Searched from ${fd(p.floor)} (${late?`materials ready ${fd(ready)} + ${r.rocket.makeDays} days production`:`start + Rocket minimum LT ${r.rocket.minLT} days`}) to the Rocket ETD. This order needs <b>${fmtNum(need)} CCT</b> (CCT ${r.cct} × Qty ${r.qty}). Capacity ${fmtNum(p.capacity)} CCT/week (${esc(p.stat)} of ${feed.activeWeeks} week(s) of FG data).</p>
   ${rows?`<table><thead><tr><th>ETD</th><th class="right">Booked CCT</th><th class="right">Free CCT</th><th></th></tr></thead><tbody>${rows}</tbody></table>${carryNote(p)}`:""}</div>`;
  const h=history();if(h[0]&&h[0].etd===r.etd&&h[0].cct===r.cct){h[0].capEtd=capEtd;h[0].capNote=note;saveHistory(h);renderHistory()}
  recordBooking(r,capEtd,note);
@@ -709,12 +767,13 @@ function checkMaterialReadiness(r){
  const s=materialData("stock"),o=materialData("orders"),items=o&&(o.format==="items"||o.format==="stock-orders");
  // materials are needed at the shop when production starts after the drawing breakdown
  const start=r.backward?(r.backward.latestStart<today?today:r.backward.latestStart):r.startDate;
- const needBy=LTCore.addDays(start<today?today:start,r.drawingDays),use=pronesUse(o),transit=transitDays();
+ // Rocket: materials are needed by the latest production start counted back from the Rocket ETD
+ const needBy=r.rocket?(r.rocket.productionStartBy<today?today:r.rocket.productionStartBy):LTCore.addDays(start<today?today:start,r.drawingDays),use=pronesUse(o),transit=transitDays();
  const m=LTCore.checkMaterials(bom,{stock:s&&s.items,stockInfo:s&&s.info,prones:items?o.items:null,pronesUse:use,orders:o&&!items?o.orders:null,transitDays:transit,skip:skipItems(),transit:transitShipments()},{qty:r.qty,needBy,today});
  if(m.status==="no-data"&&!m.hasTransit){box.innerHTML=`<div class="cap muted">📦 Material readiness: ${bom.length} BOM line(s) to check — load the factory stock and the PRONES 在庫・手配 file in Master Data → Material Readiness.</div>`;return}
  const c=m.counts,ref=m.readyDate||m.latestKnown;
  const etd=m.delayDays?LTCore.addDays(r.etd,m.delayDays):r.etd;
- r.material={status:m.status,delayDays:m.delayDays,etd:m.delayDays&&!r.backward?etd:null,
+ r.material={status:m.status,delayDays:m.delayDays,etd:m.delayDays&&!r.backward&&!r.rocket?etd:null,ref:m.readyDate||m.latestKnown||null,
   note:m.status==="ready"?"Ready":m.status==="blocked"?`Blocked: ${m.blocked} part(s)`:m.status==="late"?`Late ${m.delayDays}d`:m.status==="action"?`Order ${m.toOrder} part(s)`:`Check ${c.unknown+c.unit+c.incomplete} part(s)`};
  let head;
  if(m.status==="ready")head=`<div class="yes">✓ All ${m.lines.length} part(s) are at the factory or arrive by ${fd(needBy)}.</div>`;
@@ -725,7 +784,7 @@ function checkMaterialReadiness(r){
   head=`<div class="no">${m.status==="blocked"?"✕ Materials not secured":"⚠️ Materials arrive late"}: ${why}.</div>`+
    (ref&&m.delayDays?`<div style="margin-top:8px">Material-ready date${m.readyDate?"":" (at least)"}</div><div class="etd2">${fd(ref)}</div><div class="no">${m.readyDate?"":"at least "}${m.delayDays} day(s) after materials are needed (${fd(needBy)}).</div>`+
     (r.backward?`<div class="no">The required ETD ${fd(r.backward.required)} cannot be met with these materials — earliest ETD with materials ${m.readyDate?"":"at least "}${fd(LTCore.addDays(r.backward.required,m.delayDays))}. Expedite the late parts or agree a new ETD.</div>`
-     :r.rocket?`<div class="no">🚀 The Rocket search starts ${m.delayDays} day(s) later.${LTCore.addDays(r.rocket.floor,m.delayDays)>r.rocket.deadline?" The Rocket ETD cannot be met unless the late parts are expedited.":""}</div>`
+     :r.rocket?`<div class="no">🚀 Materials arrive after the latest production start for the Rocket ETD: the Rocket ETD ${fd(r.rocket.etd)} is missed by ${m.readyDate?"":"at least "}${m.delayDays} day(s) unless the late parts are expedited.</div>`
      :`<div>ETD with materials${m.readyDate?"":" (at least)"}: <b>${fd(etd)}</b> <span class="muted">(formula ETD ${fd(r.etd)} + ${m.delayDays} days)</span></div>`):"");
  }
  if(c.incomplete&&m.status!=="check")head+=`<p style="color:var(--amber);margin:6px 0 0;font-weight:700">⚠️ Also ${c.incomplete} part number(s) not fully read by the Analyzer ("?") — check them on the drawing; they are not in the material-ready date.</p>`;
@@ -756,7 +815,7 @@ function checkMaterialReadiness(r){
  const ivd=materialData("invoices");
  const data=[ivd?`invoices: ${fmtNum(ivd.invoices.length)} (${materialAge(ivd)})`:'<span style="color:var(--amber)">no invoices (in transit not seen)</span>',o?`PRONES: ${esc(o.file)} (${o.extracted?"extracted "+fd(o.extracted):materialAge(o)})`:'<span style="color:var(--red)">no PRONES data</span>',s?`factory stock: ${esc(s.file)} (${s.printed?"printed "+fd(s.printed):materialAge(s)})`:`<span style="color:var(--red)">no factory stock file</span>`].join(" · ");
  box.innerHTML=`<div class="cap"><h3>📦 Material readiness · ${m.lines.length} part(s) × Qty ${r.qty}</h3>${head}
-  <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}). Checked: factory stock → ${m.hasTransit?"in transit (invoices, ✈ +"+shipDays().air+" / ✈ KWE +"+shipDays().kwe+" / 🚢 +"+shipDays().sea+" days) → ":""}warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders into ${use.map(esc).join(" / ")||"—"}. Stock is not reserved for other orders. Data: ${data}.</p>
+  <p class="muted">Needed at the shop by <b>${fd(needBy)}</b> (${r.rocket?"latest production start counted back from the Rocket ETD":`${r.backward?"latest start":"start"} + ${r.repeat?"0 days (repeat order)":`drawing breakdown ${r.drawingDays} days`}`}). Checked: factory stock → ${m.hasTransit?"in transit (invoices, ✈ +"+shipDays().air+" / ✈ KWE +"+shipDays().kwe+" / 🚢 +"+shipDays().sea+" days) → ":""}warehouse ${use.map(esc).join(" + ")||"(none ticked)"} (+${transit} day(s) transit) → PRONES open orders into ${use.map(esc).join(" / ")||"—"}. Stock is not reserved for other orders. Data: ${data}.</p>
   ${bad.length?`<div style="overflow:auto"><table>${thead}<tbody>${bad.map(row).join("")}</tbody></table></div>`:""}
   ${good.length?`<details${bad.length?"":" open"}><summary>${good.length} part(s) ready (${[c.stock?`${c.stock} factory stock`:"",c.transit?`${c.transit} in transit`:"",c.prones?`${c.prones} warehouse stock`:"",c.ordered?`${c.ordered} on order in time`:"",c.skipped?`${c.skipped} not checked`:""].filter(Boolean).join(", ")})</summary><div style="overflow:auto"><table>${thead}<tbody>${good.map(row).join("")}</tbody></table></div></details>`:""}
   ${m.lines.some(l=>(l.openOrders||[]).some(p=>p.answered===false))?'<p class="muted" style="margin:6px 0 0">* 手配納期 — the supplier has not replied yet (no 回答納期).</p>':""}
@@ -778,7 +837,7 @@ let importSource=null;
 function prefillFromURL(){
  const q=new URLSearchParams(location.search);if(![...q.keys()].length)return;
  const g=(...k)=>{for(const x of k)if(q.has(x))return q.get(x)};
- const payload={customer:g("customer"),wireCount:g("wireCount","cct"),branchCount:g("branchCount","branch"),qty:g("qty"),startDate:g("startDate","start"),specials:g("specials"),repeat:g("repeat"),
+ const payload={customer:g("customer"),wireCount:g("wireCount","cct"),branchCount:g("branchCount","branch"),qty:g("qty"),startDate:g("startDate","start"),rocketEtd:g("rocketEtd","requiredEtd"),specials:g("specials"),repeat:g("repeat"),
   source:{tool:g("tool")||"URL",drawingNo:g("drawingNo","drawing"),revision:g("revision","rev"),cctSource:g("cctSource"),branchSource:g("branchSource")}};
  for(const k of Object.keys(payload))if(payload[k]===undefined)delete payload[k];
  const detected=g("detected");payload.source.detected=detected?detected.split(","):["wireCount","branchCount","qty","customer","startDate","specials"].filter(k=>k in payload);
@@ -819,13 +878,14 @@ function applyInput(payload){
  const set=(key,val)=>{if(val===null||val===undefined)return;$(FIELD_IDS[key]).value=String(val);filled.push(key)};
  if(payload.customer!==undefined&&!inputs.customer)$("customer").value="";
  set("wireCount",inputs.cct);set("branchCount",inputs.branch);set("qty",inputs.qty);set("customer",inputs.customer);set("startDate",inputs.startDate);
+ if(inputs.rocketEtd){$("rocketEtd").value=inputs.rocketEtd;$("requiredEtd").value=inputs.rocketEtd}
  if(inputs.repeat!==null){$("repeatOrder").checked=inputs.repeat;filled.push("repeat")}
  if(payload.specials!==undefined){document.querySelectorAll("#specials input").forEach(x=>x.checked=inputs.specials.includes(master.specials[Number(x.dataset.i)][0]));filled.push("specials")}
  const src=inputs.source||{};
  const detected=new Set((Array.isArray(src.detected)?src.detected:filled).filter(k=>filled.includes(k)));
  importSource={tool:src.tool||"Imported JSON",drawingNo:src.drawingNo||"",revision:src.revision||"",bom:Array.isArray(src.bom)?src.bom:[],detected,edited:new Set(),
   cctSource:String(src.cctSource||""),branchSource:String(src.branchSource||""),customerSource:String(src.customerSource||""),specialsEvidence:src.specialsEvidence||{}};
- customerInfo();renderSource();
+ customerInfo();renderSource();planFields();
  $("inputNotice").innerHTML="";
  if(/^printed/i.test(importSource.cctSource)&&detected.has("wireCount"))warnings.unshift("CCT is the count printed on the drawing, not the factory process CCT - check it (run Quick count in the BOM Analyzer).");
  if(Array.isArray(src.notes))warnings.push(...src.notes);
@@ -877,6 +937,7 @@ ${master.difficulty.map((d,i)=>`<tr><td>${esc(d.name)} (L${d.level})</td><td><in
 ${i===0?`<td rowspan="${master.difficulty.length}">${master.specials.map((s,j)=>`<div style="margin:4px 0"><input data-sp-name="${j}" value="${esc(s[0])}" style="width:58%"> <input data-sp-days="${j}" type="number" value="${s[1]}" style="width:35%"></div>`).join("")}</td><td rowspan="${master.difficulty.length}">days</td>`:""} </tr>`).join("")}</tbody></table>`;
  $("branchMaster").innerHTML=`<table><thead><tr><th>Branch Count</th><th>Min</th><th>Max</th><th>Level</th></tr></thead><tbody>${master.branchLevels.map((r,i)=>`<tr><td>${esc(r.label)}</td><td><input data-br="min" data-i="${i}" type="number" min="0" value="${r.min}"></td><td><input data-br="max" data-i="${i}" type="number" min="0" value="${r.max??""}" placeholder="No limit"></td><td><select data-br="level" data-i="${i}">${master.difficulty.map(d=>`<option value="${d.level}" ${Number(r.level)===d.level?"selected":""}>Level ${d.level} — ${esc(d.name)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table>`;
  $("qtyFactorMaster").innerHTML=`<table><thead><tr><th>Range</th><th>Min Qty</th><th>Max Qty</th><th>Factor</th></tr></thead><tbody>${master.quantityFactors.map((r,i)=>`<tr><td>${esc(r.label)}</td><td><input data-qf="min" data-i="${i}" type="number" min="1" value="${r.min}"></td><td><input data-qf="max" data-i="${i}" type="number" min="1" value="${r.max??""}"></td><td><input data-qf="factor" data-i="${i}" type="number" min="0.01" step="0.01" value="${Number(r.factor).toFixed(2)}"></td></tr>`).join("")}</tbody></table>`;
+ $("rocketProdDays").value=master.rocket.productionDays;
  bindMaster();
 }
 function bindMaster(){
@@ -888,6 +949,60 @@ function bindMaster(){
  document.querySelectorAll("[data-br]").forEach(el=>el.onchange=()=>{const i=+el.dataset.i,r=master.branchLevels[i],q=k=>document.querySelector(`[data-br=${k}][data-i="${i}"]`).value;r.min=+q("min")||0;r.max=q("max")===""?null:+q("max");r.level=+q("level");saveMaster();renderAll()});
  document.querySelectorAll("[data-qf]").forEach(el=>el.onchange=()=>{const i=+el.dataset.i,r=master.quantityFactors[i];r.min=+document.querySelector(`[data-qf=min][data-i="${i}"]`).value;r.max=(document.querySelector(`[data-qf=max][data-i="${i}"]`).value||"")*1||null;r.factor=+document.querySelector(`[data-qf=factor][data-i="${i}"]`).value||1;saveMaster();renderAll()});
 }
+// ---- Recalibrate the master data from past finished orders (Tracker feed leadTimes) ----
+const CALBACKUP="manufacturing_lt_v2_master_before_calibration";
+let lastCalibration=null;
+function runCalibration(){
+ const box=$("calResult");
+ if(!capacityUrl())return notice("calResult","Add the Tracker link in Master Data → Production Capacity first — the past orders come from the Tracker.","bad");
+ box.innerHTML='<div class="notice warn">Reading past orders from the Tracker…</div>';
+ fetchCapacity(false).then(feed=>{
+  if(!Array.isArray(feed.leadTimes))return notice("calResult","The Tracker does not send past lead times yet — update its Code.gs (the version with past lead times) and deploy it as a New version.","bad");
+  const target=$("calTarget").value,min=Math.max(3,Math.round(Number($("calMin").value)||5));
+  const cal=LTCore.calibrate(feed.leadTimes,master,{target,minOrders:min});lastCalibration=cal;
+  if(!cal.used)return notice("calResult",target==="request"?"No past order has a customer due date — choose an actual-LT target.":"No usable past orders yet.","bad");
+  renderCalibration(cal,feed.leadTimes.some(x=>x&&x.c));
+ }).catch(e=>notice("calResult","✕ "+esc(e.message),"bad"));
+}
+function renderCalibration(cal,hasCustomers){
+ const d=v=>v===null||v===undefined?"—":`${v} d`,chg=(a,b,f)=>a===b?`<td class="right">${f(b)}</td>`:`<td class="right"><b>${f(b)}</b> <span class="muted">(${f(a)})</span></td>`;
+ const tName={median:"typical actual LT (median)",safe:"safe actual LT (75%)",request:"customers' requested LT"}[cal.target];
+ const sc=(x,label)=>`<tr><td>${label}</td><td class="right">${x.bias===null?"—":(x.bias>0?"+":"")+x.bias+" d"}</td><td class="right">${d(x.mae)}</td><td class="right">${x.within7===null?"—":x.within7+"%"}</td><td class="right">${x.meetsRequest===null?"—":x.meetsRequest+"%"}</td></tr>`;
+ const g=cal.gap;
+ const gapMsg=!g?"":g.belowFast
+  ?`<div class="notice bad">Customers usually ask for <b>${g.request} days</b>, shorter than even the fastest quarter of real orders (<b>${g.fast} days</b>; median ${g.actual}). New parameters cannot close this gap — it needs Rocket (jump the queue), more capacity or a shorter drawing breakdown. Fitting to the requested LT would promise dates the factory does not reach.</div>`
+  :`<div class="notice warn">Customers usually ask for <b>${g.request} days</b>; real orders take ${g.actual} days (median), the fastest quarter ${g.fast} days.</div>`;
+ const custRows=cal.customers.filter(c=>c.changed);
+ $("calResult").innerHTML=`<div class="cap"><h3>Fit to the ${tName} · ${cal.used} of ${cal.orders} past order(s)</h3>${gapMsg}
+  <table style="margin-top:8px"><thead><tr><th></th><th class="right">Typical error<br><span class="muted">formula − target</span></th><th class="right">Average miss</th><th class="right">Within ±7 days</th><th class="right">Within customer request</th></tr></thead><tbody>${sc(cal.before,"Current master data")}${sc(cal.after,"Suggested")}</tbody></table>
+  <p class="muted" style="margin:6px 0 0">Typical error &gt; 0: the formula promises later than the target. "Within customer request" = share of orders with a due date where the formula LT is not longer than what the customer asked. Measured on the same past orders the fit used.</p>
+  <h3 style="margin-top:14px">Base days per CCT range</h3>
+  <div style="overflow:auto"><table><thead><tr><th>CCT</th><th class="right">Orders</th><th class="right">Actual median</th><th class="right">Fastest quarter</th><th class="right">Customers ask</th><th class="right">Current formula</th><th class="right">Base days</th></tr></thead><tbody>
+  ${cal.bands.map(b=>`<tr><td>${esc(b.label)}</td><td class="right">${b.n}${b.nTarget<Number($("calMin").value||5)&&b.n?' <span class="muted">(too few — kept)</span>':""}</td><td class="right">${d(b.actual)}</td><td class="right">${d(b.fast)}</td><td class="right">${d(b.request)}</td><td class="right">${d(b.formula)}</td>${chg(b.baseDays,b.suggested,d)}</tr>`).join("")}</tbody></table></div>
+  <h3 style="margin-top:14px">Quantity factors</h3>
+  <table><thead><tr><th>Qty</th><th class="right">Orders</th><th class="right">Factor</th></tr></thead><tbody>${cal.qtyBands.map(b=>`<tr><td>${esc(b.label)}</td><td class="right">${b.n}</td>${chg(b.factor,b.suggested,v=>Number(v).toFixed(2)+"×")}</tr>`).join("")}</tbody></table>
+  <h3 style="margin-top:14px">Customer levels</h3>
+  ${!hasCustomers?'<p class="muted">Customer names come only with the booking key (Master Data → Production Capacity) — add it to get customer level suggestions.</p>'
+   :!cal.customers.length?'<p class="muted">No customer has enough past orders yet.</p>'
+   :`<table><thead><tr><th>Customer</th><th class="right">Orders</th><th class="right">Typical extra days</th><th class="right">Level</th></tr></thead><tbody>${cal.customers.map(c=>`<tr><td>${esc(c.name)}</td><td class="right">${c.n}</td><td class="right">${c.extraDays} d</td>${chg(c.level,c.suggested,v=>"L"+v)}</tr>`).join("")}</tbody></table>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="calCustomers"${custRows.length?"":" disabled"}><span>Also apply the ${custRows.length} customer level change(s)</span></label>`}
+  <div class="actions" style="margin-top:12px"><button class="primary" id="calApply">Apply suggested values</button>${(()=>{try{return localStorage.getItem(CALBACKUP)}catch(e){return null}})()?'<button class="secondary" id="calUndo">Undo last calibration</button>':""}</div>
+  <p class="muted">The current master data is kept for <b>Undo</b>. Export JSON first if you want a file copy. After applying, check a few known orders on the Calculator before using it for quotes.</p></div>`;
+ $("calApply").onclick=()=>{
+  if(!confirm("Replace Base Days and Quantity Factors"+($("calCustomers")&&$("calCustomers").checked?" and customer levels":"")+" with the suggested values?"))return;
+  try{localStorage.setItem(CALBACKUP,JSON.stringify({saved:new Date().toISOString(),master}))}catch(e){}
+  master=normalize(LTCore.applyCalibration(master,lastCalibration,!!($("calCustomers")&&$("calCustomers").checked)));saveMaster();renderAll();
+  notice("calResult","✓ Suggested values applied. Undo restores the previous master data.","good");
+  $("calResult").insertAdjacentHTML("beforeend",'<div class="actions"><button class="secondary" id="calUndo">Undo last calibration</button></div>');bindCalUndo();
+ };
+ bindCalUndo();
+}
+function bindCalUndo(){const b=$("calUndo");if(!b)return;b.onclick=()=>{
+ let x=null;try{x=JSON.parse(localStorage.getItem(CALBACKUP))}catch(e){}
+ if(!x||!x.master)return notice("calResult","Nothing to undo.","warn");
+ if(!confirm(`Restore the master data from before the calibration (${formatDate(new Date(x.saved))})?`))return;
+ master=normalize(x.master);saveMaster();try{localStorage.removeItem(CALBACKUP)}catch(e){}renderAll();notice("calResult","✓ Master data restored.","good");
+}}
 function exportMaster(){download("manufacturing_lt_master.json",JSON.stringify(master,null,2),"application/json")}
 function importMaster(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const x=JSON.parse(r.result);if(!x.cct||!x.customers||!x.difficulty||!x.specials)throw Error();master=normalize(x);saveMaster();renderAll();alert("Master data imported.")}catch(_){alert("Invalid master data file.")}};r.readAsText(f)}
 function exportCSV(){const h=history();if(!h.length)return alert("No history to export.");const rows=[["Calculated","Drawing","Input Source","Start","CCT","Branch Count","Branch Level","Qty","Customer","Difficulty","Special","Qty Factor","Pre-Qty LT Days","LT Days","ETD","WP Type","Capacity ETD","Capacity Note","Materials"],...h.map(x=>[x.date,x.drawingNo??"",x.inputSource??"Manual",x.start,x.cct,x.branch??"",x.branchLevel??"",x.qty??1,x.customer,x.difficulty,x.special,x.qtyFactor??1,x.preQtyLT??x.lt,x.lt,x.etd,x.wpType??"",x.capEtd??"",x.capNote??"",x.mat??""])];download("manufacturing_lt_history.csv",rows.map(r=>r.map(v=>`"${String(v).replaceAll('"','""')}"`).join(",")).join("\n"),"text/csv")}
