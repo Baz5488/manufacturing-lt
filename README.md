@@ -348,3 +348,10 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
   - Shows the current vs suggested error, the share within ±7 days, and the share within the customer's request. It also warns when customers usually ask for less than even the fastest quarter of real orders, because parameters cannot close that gap.
   - **Apply suggested values** keeps the previous master data for **Undo last calibration**.
 - Core: `calcLeadTime(inputs)` takes `inputs.rocketEtd` (required with Rocket) and returns `rocket: { etd, availableLT, minLT, standardLT, compression, slack, shortDays, status, earliestEtd, productionStartBy, drawingStartBy, floor, makeDays }`. Also new: `LTCore.rocketPlan`, `LTCore.calibrate(leadTimes, master, { target, minOrders })` and `LTCore.applyCalibration(master, cal, withCustomers)`. `planRocket` returns `exchange: { etd, shortBy, free, carriedIn }`. Input JSON and links accept `rocketEtd` (alias `requiredEtd`). Master data gets `rocket: { productionDays }`.
+
+## V3.26 update — repeat order: fixed 28-day lead time
+- A **repeat order** (drawing already broken down) now always gets a **fixed lead time of 28 days** from start to ETD. CCT, quantity, difficulty, special treatments and the CCT > 1000 / Level 5 review do not change it.
+- The breakdown rows show "— (repeat order)" and the total shows *28 days (repeat order)*. Backward planning (latest start = required ETD − 28), the capacity check, booking and material readiness use these 28 days.
+- With Rocket, 28 days is the standard LT, and the Rocket minimum has no drawing breakdown days.
+- Editable in **Master Data → Repeat order lead time** (default 28). Older saved master data gets 28 automatically.
+- Core: `master.repeatLeadDays`; `calcLeadTime` returns `fixedLT` (the repeat lead time, else `null`), and `preQtyLT` is `null` for a repeat order.
