@@ -355,3 +355,7 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - With Rocket, 28 days is the standard LT, and the Rocket minimum has no drawing breakdown days.
 - Editable in **Master Data → Repeat order lead time** (default 28). Older saved master data gets 28 automatically.
 - Core: `master.repeatLeadDays`; `calcLeadTime` returns `fixedLT` (the repeat lead time, else `null`), and `preQtyLT` is `null` for a repeat order.
+
+### V3.27
+- Multicore cables: core colours may be listed in another order in the BOM and the stock lists ("MVVS 0.5 7C BBrGLRWY" vs "MVVS 0.5 7C BGLRWYBr"). When no exact part number matches, a part whose words before the last one match and whose last word has the same letters is used (only if exactly one such part exists). The Factory column shows "as <stock item ID>".
+- A BOM cell with several part numbers ("64322-1039, 64323-1039", also separated by ";", "、", " / " or " or ") is checked against every listed part: factory stock, PRONES stock and orders, and shipments are added up. The Factory column shows each part's quantity.
