@@ -259,10 +259,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.26 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.27 (Manufacturing LT Calculator) • Offline PWA</div>
 </div>
 
-<script src="lt-core.js?v=3.26"></script>
+<script src="lt-core.js?v=3.27"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -815,7 +815,7 @@ function checkMaterialReadiness(r){
   const poCell=pos.map(po).join("")+(oth.length?`<div class="muted" title="${esc(oth.map(p=>`${p.loc} ${p.poNo}: ${p.open} ${p.eta||"no date"}`).join("\n"))}">not counted: ${oth.length} order(s) · ${fmtQty(othQty)} into ${esc([...new Set(oth.map(p=>p.loc))].join(", "))}${othEta?`, from ${fd(othEta)}`:""}</div>`:"");
   return `<tr><td><b>${esc(l.companyPn||l.partNo)}</b>${l.companyPn&&l.partNo&&l.partNo!==l.companyPn?`<div class="muted">${esc(l.partNo)}</div>`:""}<div class="muted">${esc(l.description)}</div></td>
    <td class="right">${l.need===null?"—":fmtQty(l.need)+u}${l.need!==null?`<div class="muted">${fmtQty(l.perUnit)} × ${r.qty}</div>`:""}</td>
-   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock)+(l.presenceOnly&&l.stockUnit?" "+esc(l.stockUnit):""):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}</td>`:""}
+   ${m.hasStock?`<td class="right">${l.stockFound?fmtQty(l.stock)+(l.presenceOnly&&l.stockUnit?" "+esc(l.stockUnit):""):'<span class="muted">not in stock list</span>'}${l.location?`<div class="muted">${esc(l.location)}</div>`:""}${(l.colourMatch||[]).includes("stock")?`<div class="muted" title="Same cable, core colours listed in another order">as ${esc(l.stockId)}</div>`:""}</td>`:""}
    ${m.hasTransit?`<td>${(l.transit||[]).map(t=>`<div style="white-space:nowrap${l.transitUsed&&l.transitUsed.includes(t)?"":";opacity:.75"}">${fmtQty(t.qty)} · ${MODE_ICON[t.mode]||"🚢"} ${fd(t.arrival)}<div class="muted" style="font-size:11px">${esc(t.invoiceNo)}${t.awaiting?' · <span style="color:var(--amber)">arrived — awaiting receipt</span>':""}</div></div>`).join("")||'<span class="muted">—</span>'}</td>`:""}
    ${m.hasProNES?`<td class="right">${pStockCell(l)}</td>`:""}
    <td>${poCell||'<span class="muted">—</span>'}</td>

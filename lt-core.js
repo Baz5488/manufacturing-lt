@@ -627,6 +627,16 @@
   const colKey = v => str(v).toLowerCase().replace(/[\s_\-.\/#:()]+/g, "");
   /** Part numbers are compared without a leading "+" (factory stock marks some items with it), case, spaces, hyphens, dots and slashes. */
   function partKey(v) { return str(v).toUpperCase().replace(/^\s*\+/, "").replace(/[\s\-_.\/]+/g, ""); }
+  /**
+   * Multicore cables list the core colours in any order ("MVVS 0.5 7C BBrGLRWY" in the BOM, "MVVS 0.5 7C BGLRWYBr" in the
+   * factory stock): the same cable when everything before the last word matches and the last word has the same letters.
+   * null when the part number does not look like that (last word not 3+ letters, or fewer than 2 words before it).
+   */
+  function colourKey(v) {
+    const t = str(v).replace(/^\s*\+/, "").trim().split(/\s+/);
+    if (t.length < 3 || !/^[A-Za-z]{3,}$/.test(t[t.length - 1])) return null;
+    return partKey(t.slice(0, -1).join(" ")) + "~" + t[t.length - 1].toUpperCase().split("").sort().join("");
+  }
 
   function findColumns(header, fields) {
     const keys = header.map(colKey), cols = {}, used = new Set();
@@ -990,6 +1000,13 @@
     // in transit to the factory (export invoices): [ { key, partNo, qty, unit, arrival, invoiceNo, mode } ]
     const byTransit = {};
     for (const t of Array.isArray(d.transit) ? d.transit : []) (byTransit[t.key] = byTransit[t.key] || []).push(t);
+    // colour-order fallback (colourKey): alternate key -> the source's own keys, used only when no exact match
+    const altIndex = (obj, rawOf) => { const m = {}; for (const k of Object.keys(obj || {})) { const c = colourKey(rawOf(k)); if (c) (m[c] = m[c] || []).push(k); } return m; };
+    const stockAlt = stock ? altIndex(stock, k => (stockInfo[k] || {}).id || k) : {};
+    const pronesAlt = prones ? altIndex(prones, k => prones[k].partNo || k) : {};
+    const transitAlt = {};
+    for (const t of Array.isArray(d.transit) ? d.transit : []) { const c = colourKey(t.partNo); if (c && !(transitAlt[c] || []).includes(t.key)) (transitAlt[c] = transitAlt[c] || []).push(t.key); }
+    const altFind = (alts, idx) => { for (const c of alts) if (idx[c] && idx[c].length === 1) return idx[c][0]; return null; };
     // the same part on several BOM lines needs their total
     const lines = [], seen = {};
     for (const b of bom || []) {
@@ -999,13 +1016,19 @@
       const id = keys[0];
       if (seen[id]) { const l = seen[id]; l.perUnit = l.perUnit === null || per === null ? null : l.perUnit + per; l.bomLines++; continue; }
       const l = { partNo: str(b.partNo), companyPn: str(b.companyPn), description: str(b.description), category: str(b.category), unit: str(b.unit),
-        leadTimeDays: numOf(b.leadTimeDays), keys, perUnit: per, bomLines: 1 };
+        leadTimeDays: numOf(b.leadTimeDays), keys, alts: [colourKey(b.companyPn), colourKey(b.partNo)].filter(Boolean), perUnit: per, bomLines: 1 };
       seen[id] = l; lines.push(l);
     }
     const out = lines.map(l => {
       const need = l.perUnit === null ? null : Math.round(l.perUnit * qty * 1000) / 1000;
-      const sk = stock ? l.keys.find(k => k in stock) : null;
-      const pk = prones ? l.keys.find(k => k in prones) : null;
+      const skExact = stock ? l.keys.find(k => k in stock) : null, pkExact = prones ? l.keys.find(k => k in prones) : null;
+      const sk = skExact || (stock ? altFind(l.alts, stockAlt) : null);
+      const pk = pkExact || (prones ? altFind(l.alts, pronesAlt) : null);
+      const colourMatch = [];
+      if (sk && !skExact) colourMatch.push("stock");
+      if (pk && !pkExact) colourMatch.push("prones");
+      const tKeys = l.keys.some(k => byTransit[k]) ? l.keys : l.keys.concat(altFind(l.alts, transitAlt) || []);
+      if (tKeys.length > l.keys.length) colourMatch.push("transit");
       const pi = pk ? prones[pk] : null;
       // stock quantities are converted into the BOM unit (e.g. factory "Mtr" for a BOM line in mm)
       const units = [];
@@ -1030,13 +1053,13 @@
       pos.sort((a, b) => (a.eta || "9999") < (b.eta || "9999") ? -1 : (a.eta || "9999") > (b.eta || "9999") ? 1 : 0);
       const onOrder = pos.reduce((s, o) => s + o.open, 0);
       const ships = [], seenT = new Set();
-      for (const k of l.keys) for (const t of byTransit[k] || []) if (!seenT.has(t)) { seenT.add(t); ships.push({ invoiceNo: t.invoiceNo, qty: conv(t.qty, t.unit || si.unit || ""), arrival: t.arrival, mode: t.mode, awaiting: !!t.awaiting }); }
+      for (const k of tKeys) for (const t of byTransit[k] || []) if (!seenT.has(t)) { seenT.add(t); ships.push({ invoiceNo: t.invoiceNo, qty: conv(t.qty, t.unit || si.unit || ""), arrival: t.arrival, mode: t.mode, awaiting: !!t.awaiting }); }
       ships.sort((a, b) => (a.arrival || "") < (b.arrival || "") ? -1 : 1);
       const inTransit = ships.reduce((s, t) => s + t.qty, 0);
       const r = Object.assign({}, l, { transit: ships, inTransit, transitUsed: [], need, stock: factory, stockFound: !!sk, stockId: sk ? si.id || sk : "", stockUnit: si.unit || "", location: si.location || "",
-        unitMismatch: [...new Set(units)], openOrders: pos, otherOrders, prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
+        unitMismatch: [...new Set(units)], colourMatch, openOrders: pos, otherOrders, prones: pi ? { partNo: pi.partNo, stock: pi.stock, counted: pStock, open: pi.open, openCount: pi.openCount, nextEta: pi.nextEta, unit: pi.unit } : null,
         pronesStock: pStock, onOrder, pos: [], used: [], readyDate: null, status: "unknown", shortBy: 0, etaUncertain: false });
-      delete r.keys;
+      delete r.keys; delete r.alts;
       const text = (r.partNo + " " + r.companyPn + " " + r.description).toLowerCase();
       const skipBy = skip.find(x => text.includes(x));
       if (skipBy) { r.status = "skipped"; r.skippedBy = skipBy; return r; }
@@ -1198,5 +1221,5 @@
   }
 
   return { INPUT_SCHEMA, DEFAULT_MASTER, ANALYZER_HINTS, fromAnalyzerResult, analyzerWorkbookToResult, clone, normalizeMaster, findCustomer, findBranchLevel, findDifficulty, parseInput, calcLeadTime, rocketPlan, calibrate, applyCalibration, planCapacity, planRocket, planBackward, addDays, nextWorkday, addWorkdays,
-    MATERIAL_COLUMNS, partKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, invoiceMode, invoiceCarrier, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
+    MATERIAL_COLUMNS, partKey, colourKey, unitFactor, isInvoiceWorkbook, parseInvoiceWorkbook, invoiceMode, invoiceCarrier, parseStockTable, isPronesStockWorkbook, parsePronesStockWorkbook, parseOrdersTable, parsePronesItems, isPronesItemList, checkMaterials };
 });
