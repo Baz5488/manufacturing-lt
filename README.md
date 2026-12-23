@@ -359,3 +359,11 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 ### V3.27
 - Multicore cables: core colours may be listed in another order in the BOM and the stock lists ("MVVS 0.5 7C BBrGLRWY" vs "MVVS 0.5 7C BGLRWYBr"). When no exact part number matches, a part whose words before the last one match and whose last word has the same letters is used (only if exactly one such part exists). The Factory column shows "as <stock item ID>".
 - A BOM cell with several part numbers ("64322-1039, 64323-1039", also separated by ";", "、", " / " or " or ") is checked against every listed part: factory stock, PRONES stock and orders, and shipments are added up. The Factory column shows each part's quantity.
+
+### V3.28 — Master Data for the owner only, shared with the team
+- The **Master Data** tab is shown only to the Planner owner: a browser that holds the booking key and that the Tracker confirms is the owner key. Everyone else uses the owner's parameters and cannot change them.
+- The owner's parameters (CCT ranges, customers, difficulty buffers, special treatments, branch count levels, quantity factors, repeat order and Rocket days) are saved in the Tracker, in the **PLANNER_MASTER** tab. Each save is a new row and the newest row is used. Every change is sent about 2 seconds after it is made; the top of the tab shows whether the team already uses it, with a **Share now** button when sending failed.
+- **Owner sign-in**: the 🔑 link in the footer, then paste the Tracker owner link from `createOwnerLink`. A browser that already has the booking key signs in by itself. **Sign out** hides the tab again.
+- **Team link**: `index.html?tracker=<Tracker /exec link>` (copy it from the top of Master Data) connects a team member's Planner to the Tracker for capacity and the shared parameters. Until the Tracker answers, the Planner uses the last shared copy, or the built-in parameters.
+- Material readiness files and settings are in the Master Data tab, so they are owner-only too.
+- Tracker (Code.gs): `doGet ?api=master[&key=…][&callback=…]` returns `{ schema: "planner-master@1", master, savedAt, owner }`; `doPost { api: "master", key, master }` saves (owner key only).

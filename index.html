@@ -59,7 +59,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <nav>
 <button class="tab active" data-tab="calculator">Calculator</button>
 <button class="tab" data-tab="history">History</button>
-<button class="tab" data-tab="master">Master Data</button>
+<button class="tab" data-tab="master" id="masterTab" style="display:none">Master Data</button>
 <button class="tab" data-tab="about">About</button>
 </nav>
 
@@ -130,9 +130,16 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 </section>
 
 <section id="master" class="panel">
+<div class="card" style="margin-bottom:14px">
+<h2>🔒 Owner only — shared with the team</h2>
+<p class="muted">Only you see this tab. Every change is saved in the Tracker (tab PLANNER_MASTER) and everyone's Planner uses these parameters. Each save is kept as a new row there, so an earlier version can be found again.</p>
+<div id="masterSync"></div>
+<div class="field" style="margin-top:12px"><label>Team link <span class="muted">(send this to the team — it connects their Planner to the Tracker)</span></label><input id="teamLink" type="text" readonly onclick="this.select()"></div>
+<div class="actions"><button class="secondary" id="copyTeamLink">Copy team link</button><button class="secondary" id="ownerSignOut">Sign out (hide this tab)</button></div>
+</div>
 <div class="card">
 <h2>CCT / Base LT / Drawing Breakdown</h2>
-<p class="muted">Changes are saved in this browser only. Keep a backup before changing rules.</p>
+<p class="muted">Keep a backup (Export JSON, below) before changing rules.</p>
 <div class="master-table" id="cctMaster"></div>
 </div>
 <div class="card" style="margin-top:14px">
@@ -259,16 +266,30 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.27 (Manufacturing LT Calculator) • Offline PWA</div>
+<div class="footer">PROTO CONTROL · Planner v3.28 (Manufacturing LT Calculator) • Offline PWA · <a href="#" id="ownerLink" style="color:inherit">🔑 Owner sign-in</a></div>
 </div>
 
-<script src="lt-core.js?v=3.27"></script>
+<script src="lt-core.js?v=3.28"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
 
-function loadMaster(){try{return normalize(JSON.parse(localStorage.getItem(KEY))||getDefault())}catch(e){return getDefault()}}
-function saveMaster(){localStorage.setItem(KEY,JSON.stringify(master))}
+// Master data belongs to the owner: the owner edits it here and it is shared through the Tracker (PLANNER_MASTER).
+// Everyone else uses the shared copy (or the built-in one until the Tracker has answered) and cannot change it.
+const SHAREDKEY="manufacturing_lt_v2_shared_master", SYNCKEY="manufacturing_lt_v2_master_sync", OWNERKEY="manufacturing_lt_v2_owner_ok";
+function lsGet(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}
+function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+// Owner = this browser holds the booking key AND the Tracker has confirmed it is the owner key.
+function isOwner(){try{const k=localStorage.getItem("manufacturing_lt_v2_booking_key");return !!k&&lsGet(OWNERKEY)===k}catch(e){return false}}
+function loadMaster(){
+ if(!isOwner()){const sh=lsGet(SHAREDKEY);try{return normalize(clone(sh&&sh.master?sh.master:DEFAULT))}catch(e){return normalize(clone(DEFAULT))}}
+ try{return normalize(JSON.parse(localStorage.getItem(KEY))||getDefault())}catch(e){return getDefault()}
+}
+function saveMaster(){
+ if(!isOwner())return; // the team's Planner never keeps parameters of its own
+ localStorage.setItem(KEY,JSON.stringify(master));
+ lsSet(SYNCKEY,Object.assign(lsGet(SYNCKEY)||{},{dirty:true}));schedulePush();
+}
 function userDefault(){try{return JSON.parse(localStorage.getItem(DEFKEY))}catch(e){return null}}
 // One-time migration of a default saved by the earlier "★ Set Current Data as Default" upload (key mfg_ltc_user_default_master).
 function migrateLegacyDefault(){const LEGACY="mfg_ltc_user_default_master";try{const raw=localStorage.getItem(LEGACY);if(!raw)return;const m=JSON.parse(raw);if(!localStorage.getItem(DEFKEY)&&m&&m.cct&&m.customers&&m.difficulty&&m.specials)localStorage.setItem(DEFKEY,JSON.stringify({saved:new Date().toISOString(),master:normalize(m)}));localStorage.removeItem(LEGACY)}catch(e){}}
@@ -294,7 +315,7 @@ function init(){
  $("saveTrackerPageUrl").onclick=saveTrackerPageUrl;
  $("bookingKey").value=bookingKey()?"••••••••":"";
  $("saveBookingKey").onclick=saveBookingKey;
- $("clearBookingKey").onclick=()=>{try{localStorage.removeItem(BOOKKEY)}catch(e){}$("bookingKey").value="";capacityCache=null;notice("bookingKeyStatus","Removed — the Planner can no longer book.","warn")};
+ $("clearBookingKey").onclick=()=>{if(confirm("Remove the booking key? This browser can then no longer book, and the Master Data tab is hidden."))ownerSignOut()};
  for(const [id,other] of [["bookProduction","bookQuotation"],["bookQuotation","bookProduction"]])$(id).onchange=()=>{if($(id).checked)$(other).checked=false;bookingFields()};
  $("clearCapacityUrl").onclick=()=>{localStorage.removeItem(CAPKEY);capacityCache=null;$("capacityUrl").value="";$("capacityStatus").innerHTML="";};
  $("importInputBtn").onclick=()=>$("importInput").click();
@@ -322,6 +343,11 @@ function init(){
  $("rocketProdDays").onchange=()=>{master.rocket={productionDays:Math.max(1,Math.round(Number($("rocketProdDays").value)||7))};saveMaster();renderAll()};
  $("calRun").onclick=runCalibration;
  renderAll(); renderHistory(); renderDefaultStatus(); renderMaterialData();
+ takeTrackerParam();
+ $("ownerLink").onclick=e=>{e.preventDefault();isOwner()?showTab("master"):ownerSignIn()};
+ $("ownerSignOut").onclick=ownerSignOut;
+ $("copyTeamLink").onclick=()=>{const v=$("teamLink").value;if(!v)return;(navigator.clipboard?navigator.clipboard.writeText(v):Promise.reject()).then(()=>notice("masterSync","✓ Team link copied.","good"),()=>{$("teamLink").select();document.execCommand("copy")})};
+ applyOwnerUi();renderSyncStatus();syncMaster();
  prefillFromURL();
 }
 // Rocket: the customer's ETD is fixed, counted back from the start date; Plan From does not apply.
@@ -334,7 +360,7 @@ function planFields(){
  $("startField").querySelector("label").textContent=rocket?"Start date (order received / today)":"Manufacturing Start Date";
  if(rocket&&!$("rocketEtd").value&&/^\d{4}-\d{2}-\d{2}$/.test($("requiredEtd").value))$("rocketEtd").value=$("requiredEtd").value;
 }
-function showTab(id){document.querySelectorAll(".panel").forEach(x=>x.classList.remove("active"));$(id).classList.add("active");document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("active",x.dataset.tab===id))}
+function showTab(id){if(id==="master"&&!isOwner())id="calculator";document.querySelectorAll(".panel").forEach(x=>x.classList.remove("active"));$(id).classList.add("active");document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("active",x.dataset.tab===id))}
 function renderAll(){renderInputs();renderMaster()}
 function renderInputs(){
  const keepCustomer=$("customer").value,keepSpecials=new Set([...document.querySelectorAll("#specials input:checked")].map(x=>master.specials[Number(x.dataset.i)]?.[0]));
@@ -450,7 +476,7 @@ function fetchCapacity(force){
   .catch(()=>jsonp(feedUrl(base,key+"&callback=")).then(keep));
 }
 function jsonp(url){return new Promise((resolve,reject)=>{
- const cb="ltCapacity_"+Date.now(),s=document.createElement("script");let done=false;
+ const cb="ltCapacity_"+Date.now()+"_"+Math.floor(Math.random()*1e6),s=document.createElement("script");let done=false;
  const end=()=>{done=true;delete window[cb];s.remove()};
  window[cb]=d=>{end();resolve(d)};
  s.onerror=()=>{if(!done){end();reject(new Error("Could not load the Tracker link. Check the link and that the web app is deployed with access for the people using this calculator."))}};
@@ -476,7 +502,7 @@ function fmtNum(n){return Math.round(Number(n)||0).toLocaleString("en-US")}
 function wpLabel(wp){return !wp?"all WP types":wp.includes("+")?`WP types ${wp.split("+").join(" + ")} combined`:`WP type ${wp}`}
 function checkCapacity(r){
  const run=capacityRun, box=$("capacityBox"), wp=$("wpType").value, need=r.cct*r.qty;
- if(!capacityUrl()){box.innerHTML=r.rocket?`<div class="cap"><h3>🚀 Rocket</h3><div>Must be delivered by <b>${formatDate(new Date(r.rocket.deadline+"T00:00:00"))}</b>.</div><p class="muted">Add the Tracker link in Master Data → Production Capacity to check the load of the weeks up to it and, when they are full, which ASSYs to exchange.</p></div>`:'<p class="muted" style="margin-top:10px">Capacity check off — add the Tracker link in Master Data → Production Capacity.</p>';return}
+ if(!capacityUrl()){box.innerHTML=r.rocket?`<div class="cap"><h3>🚀 Rocket</h3><div>Must be delivered by <b>${formatDate(new Date(r.rocket.deadline+"T00:00:00"))}</b>.</div><p class="muted">${trackerHint()} to check the load of the weeks up to it and, when they are full, which ASSYs to exchange.</p></div>`:`<p class="muted" style="margin-top:10px">Capacity check off — ${trackerHint().toLowerCase()}.</p>`;return}
  box.innerHTML='<div class="cap muted">Checking production capacity…</div>';
  fetchCapacity(false).then(feed=>{
   if(run!==capacityRun)return;
@@ -511,7 +537,7 @@ function backwardCapacity(r,feed,need,wp){
  const p=LTCore.planBackward(feed,{load:need,wpType:wp,deadline:b.required,lt:r.totalLT,today:b.today});
  const typeLabel=wpLabel(wp);let head,note,capEtd="";
  const exch=()=>exchangeLink({deadline:p.deadline,shortBy:p.shortBy,need:p.need},wp);
- const exchBtn=link=>link?`<p style="margin:10px 0 4px"><a class="exchange-btn" href="${esc(link)}" target="_blank" rel="noopener">🔁 FIND ASSYs TO EXCHANGE</a> <span class="muted">opens the Tracker with the ASSYs that could take a later ETD</span></p>`:`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, add the Tracker page link in Master Data → Production Capacity.</p>`;
+ const exchBtn=link=>link?`<p style="margin:10px 0 4px"><a class="exchange-btn" href="${esc(link)}" target="_blank" rel="noopener">🔁 FIND ASSYs TO EXCHANGE</a> <span class="muted">opens the Tracker with the ASSYs that could take a later ETD</span></p>`:`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, ${isOwner()?"add the Tracker page link in Master Data → Production Capacity":"ask the Planner owner"}.</p>`;
  // Too late: plan forward from today instead, so the earliest ETD with capacity (and how late it is) is still shown.
  let fwd=null;
  if(p.status==="too-late"){
@@ -530,7 +556,7 @@ function backwardCapacity(r,feed,need,wp){
  }
  else if(p.status==="no-capacity"){head=`<div class="no">No past capacity for ${esc(typeLabel)} — start by ${fd(p.latestStart)} and check the load by hand.</div>`;note="Backward: no capacity data";}
  else if(p.status==="short"){head=`<div>Required ETD</div><div class="etd2">${fd(p.deadline)}</div><div class="no">⚠️ No week up to the required ETD has ${fmtNum(p.need)} CCT free — short by ${fmtNum(p.shortBy)} CCT in the ETD week. ${p.need>p.capacity?`The order alone is more than one week's capacity (${fmtNum(p.capacity)}): split it over several ETDs.`:"Make room by moving other ASSYs to a later ETD."}</div>`+
-  (exch()?`<p style="margin:10px 0 4px"><a class="exchange-btn" href="${esc(exch())}" target="_blank" rel="noopener">🔁 FIND ASSYs TO EXCHANGE</a> <span class="muted">opens the Tracker with the ASSYs that could take a later ETD</span></p>`:`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, add the Tracker page link in Master Data → Production Capacity.</p>`);
+  (exch()?`<p style="margin:10px 0 4px"><a class="exchange-btn" href="${esc(exch())}" target="_blank" rel="noopener">🔁 FIND ASSYs TO EXCHANGE</a> <span class="muted">opens the Tracker with the ASSYs that could take a later ETD</span></p>`:`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, ${isOwner()?"add the Tracker page link in Master Data → Production Capacity":"ask the Planner owner"}.</p>`);
   note=`Backward: short ${fmtNum(p.shortBy)} CCT`;capEtd=p.deadline;}
  else{const s=p.suggested;head=`<div>${p.status==="ok"?"Capacity OK in the required ETD week":"Required ETD week is full — produce for an earlier ETD"}</div><div class="etd2">Start by ${fd(s.start)}</div><div class="muted">ETD ${fd(s.etd)}${p.daysEarlier>0?` — ${p.daysEarlier} day(s) before the required ETD, so start ${p.daysEarlier} day(s) earlier than the formula start (${fd(p.latestStart)})`:""}.</div>`;
   note=p.status==="ok"?"Backward: OK":`Backward: start ${p.daysEarlier}d earlier`;capEtd=s.etd;}
@@ -581,7 +607,7 @@ function rocketCapacity(r,feed,need,wp){
   head=`<div>Rocket ETD (must achieve)</div><div class="etd2">${fd(p.deadline)}</div><div class="no">⚠️ Capacity overloaded: no week up to the Rocket ETD has ${fmtNum(p.need)} CCT free. ${p.need>p.capacity?`The order alone (${fmtNum(p.need)} CCT) is more than one week's capacity (${fmtNum(p.capacity)}): split it over the weeks before the Rocket ETD and exchange in each.`:"Rocket is must-achieve: exchange — move other ASSYs to a later ETD."}</div>
   <div style="margin-top:8px">Exchange in the ETD week of <b>${fd(x.etd)}</b> — move out at least <b>${fmtNum(x.shortBy)} CCT</b>${x.carriedIn>0?` <span class="muted">(this week also carries ${fmtNum(x.carriedIn)} CCT of backlog)</span>`:""}. It is the week up to the Rocket ETD that needs the least exchange.</div>`+
   (link?`<p style="margin:10px 0 4px"><a class="exchange-btn" href="${esc(link)}" target="_blank" rel="noopener">🔁 FIND ASSYs TO EXCHANGE</a> <span class="muted">opens the Tracker with the ASSYs (ETD up to ${fd(x.etd)}, customer due date at least 7 days later) that can take a later ETD</span></p>`
-   :`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, add the Tracker page link in Master Data → Production Capacity.</p>`);note=`Rocket: exchange ${fmtNum(x.shortBy)} CCT on ${x.etd}`;capEtd=x.etd;}
+   :`<p class="muted" style="margin:8px 0 4px">To see which ASSYs could move later, ${isOwner()?"add the Tracker page link in Master Data → Production Capacity":"ask the Planner owner"}.</p>`);note=`Rocket: exchange ${fmtNum(x.shortBy)} CCT on ${x.etd}`;capEtd=x.etd;}
  else{head=`<div>Rocket ETD — earliest with free capacity</div><div class="etd2">${fd(p.suggested.etd)}</div><div class="muted">${p.daysEarlier>0?`${p.daysEarlier} days before the standard Rocket ETD (${fd(p.deadline)}).`:`On the standard Rocket ETD; earlier weeks are full.`}</div>`;note=p.daysEarlier>0?`Rocket: ${p.daysEarlier} days early`:"Rocket: on standard ETD";capEtd=p.suggested.etd;}
  const rows=p.candidates.map(c=>`<tr class="${p.suggested&&c.etd===p.suggested.etd?"pick":""}"><td>${fd(c.etd)}${c.etd===p.deadline?" <span class=\"muted\">(Rocket ETD)</span>":""}</td><td class="right">${bookedCell(c)}</td><td class="right">${fmtNum(c.free)}</td><td class="${c.fits?"yes":"no"}">${c.fits?"✓ fits":"✕ full"}</td></tr>`).join("");
  box.innerHTML=`<div class="cap"><h3>🚀 Rocket · production capacity · ${esc(typeLabel)}</h3>${head}
@@ -632,7 +658,7 @@ function saveBookingKey(){
  const v=$("bookingKey").value.trim(),m=v.match(/(?:^|[?&]key=)([0-9a-f]{32})(?:$|&)/i);
  if(!m)return notice("bookingKeyStatus",v==="••••••••"?"Key already saved.":"Paste the owner link from createOwnerLink (…/exec?key=…) or its 32-character key.","bad");
  try{localStorage.setItem(BOOKKEY,m[1].toLowerCase())}catch(e){return notice("bookingKeyStatus","This browser blocks saving.","bad")}
- $("bookingKey").value="••••••••";capacityCache=null;notice("bookingKeyStatus","✓ Saved. Production / Quotation can now be recorded in the Tracker.","good");
+ $("bookingKey").value="••••••••";capacityCache=null;notice("bookingKeyStatus","✓ Saved. Production / Quotation can now be recorded in the Tracker.","good");syncMaster();
 }
 function bookingRef(v){return String(v||"").replace(/ /g," ").replace(/​/g,"").trim().toUpperCase()}
 function bookingFields(){
@@ -840,13 +866,94 @@ function checkMaterialReadiness(r){
 }
 function fmtQty(n){n=Number(n);return Number.isFinite(n)?n.toLocaleString("en-US",{maximumFractionDigits:3}):"—"}
 
+// ---- Owner sign-in and the shared master data (Tracker ?api=master / POST {api:"master"}) ----
+function trackerHint(){return isOwner()?"Add the Tracker link in Master Data → Production Capacity":"Open the Planner with the team link from the Planner owner"}
+let pushTimer=null, syncBusy=false, syncError="";
+function masterApiUrl(extra){const b=capacityUrl();return b+(b.includes("?")?"&":"?")+"api=master"+(extra||"")}
+function applyOwnerUi(){
+ const own=isOwner();
+ $("masterTab").style.display=own?"":"none";
+ $("ownerLink").textContent=own?"🔑 Owner: Master Data":"🔑 Owner sign-in";
+ if(!own&&$("master").classList.contains("active"))showTab("calculator");
+ const base=capacityUrl().split("?")[0];
+ $("teamLink").value=base?location.origin+location.pathname+"?tracker="+encodeURIComponent(base):"";
+}
+function renderSyncStatus(){
+ if(!isOwner())return;
+ const s=lsGet(SYNCKEY)||{},when=s.savedAt?formatDate(new Date(s.savedAt))+" "+new Date(s.savedAt).toTimeString().slice(0,5):"";
+ if(!capacityUrl())return notice("masterSync","Add the Tracker link below (Production Capacity) — until then your changes stay in this browser.","warn");
+ if(syncBusy)return notice("masterSync","Saving to the Tracker…","warn");
+ if(syncError||s.dirty){notice("masterSync",`⚠️ Changes not shared with the team yet${syncError?" — "+esc(syncError):""}. <button class="secondary small" id="pushNow">Share now</button>`,"bad");const b=$("pushNow");if(b)b.onclick=()=>pushMaster();return}
+ notice("masterSync",when?`✓ The team uses these parameters (saved ${esc(when)}).`:"Not saved to the Tracker yet.",when?"good":"warn");
+}
+function schedulePush(){clearTimeout(pushTimer);pushTimer=setTimeout(pushMaster,2000);renderSyncStatus()}
+function pushMaster(){
+ clearTimeout(pushTimer);
+ if(!isOwner()||!capacityUrl())return Promise.resolve(renderSyncStatus());
+ const sent=JSON.stringify(master);syncBusy=true;renderSyncStatus();
+ return fetch(capacityUrl().split("?")[0],{method:"POST",redirect:"follow",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({api:"master",key:bookingKey(),master:JSON.parse(sent)})})
+  .then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.json()})
+  .then(d=>{if(!d||!d.ok)throw new Error(d&&d.error?d.error:"No answer from the Tracker.");
+   lsSet(SYNCKEY,{dirty:JSON.stringify(master)!==sent,savedAt:d.savedAt});lsSet(SHAREDKEY,{savedAt:d.savedAt,master:JSON.parse(sent)});syncError=""})
+  .catch(e=>{syncError=e.message})
+  .then(()=>{syncBusy=false;renderSyncStatus();if((lsGet(SYNCKEY)||{}).dirty&&!syncError)schedulePush()});
+}
+function fetchSharedMaster(){
+ const key=bookingKey()?"&key="+encodeURIComponent(bookingKey()):"";
+ const ok=d=>{if(!d||d.error||d.schema!=="planner-master@1")throw new Error(d&&d.error?d.error:"The Tracker does not serve Planner master data yet (update its Code.gs).");return d};
+ return fetch(masterApiUrl(key),{redirect:"follow"}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.json()}).then(ok)
+  .catch(()=>jsonp(masterApiUrl(key+"&callback=")).then(ok));
+}
+// Load the shared parameters; with a booking key also ask the Tracker whether it is the owner key.
+function syncMaster(){
+ if(!capacityUrl()){applyOwnerUi();renderSyncStatus();return Promise.resolve()}
+ const wasOwner=isOwner();
+ return fetchSharedMaster().then(d=>{
+  const k=bookingKey();
+  if(k&&d.owner===true)lsSet(OWNERKEY,k);
+  else{try{localStorage.removeItem(OWNERKEY)}catch(e){}}
+  if(isOwner()){
+   if(!wasOwner)master=loadMaster(); // just confirmed: this browser's own master data
+   const s=lsGet(SYNCKEY)||{};
+   if(s.dirty||!d.master){syncError="";return pushMaster()}
+   if(d.savedAt!==s.savedAt){master=normalize(clone(d.master));localStorage.setItem(KEY,JSON.stringify(master));lsSet(SYNCKEY,{dirty:false,savedAt:d.savedAt})}
+   lsSet(SHAREDKEY,{savedAt:d.savedAt,master:d.master});renderAll();
+  }else{
+   if(d.master)lsSet(SHAREDKEY,{savedAt:d.savedAt,master:d.master});
+   if(wasOwner||d.master){master=loadMaster();renderAll()}
+  }
+  syncError="";
+ }).catch(e=>{syncError=e.message}).then(()=>{applyOwnerUi();renderSyncStatus()});
+}
+function ownerSignIn(){
+ const v=(prompt("Owner sign-in — paste your Tracker owner link (…/exec?key=…). Run createOwnerLink in the Tracker's Apps Script editor to see it.")||"").trim();
+ if(!v)return;
+ const m=v.match(/^(https:\/\/script\.google\.com\/[^?#\s]+\/exec)\?(?:.*&)?key=([0-9a-f]{32})(?:&|$)/i);
+ if(!m)return alert("That is not an owner link. It looks like https://script.google.com/…/exec?key=… (32 characters after key=).");
+ try{localStorage.setItem(CAPKEY,m[1]);localStorage.setItem(BOOKKEY,m[2].toLowerCase())}catch(e){return alert("This browser blocks saving.")}
+ capacityCache=null;$("capacityUrl").value=m[1];$("bookingKey").value="••••••••";
+ syncMaster().then(()=>{if(isOwner()){showTab("master");alert("Signed in as the Planner owner. The Master Data tab is shown in this browser.")}
+  else{try{localStorage.removeItem(BOOKKEY)}catch(e){}$("bookingKey").value="";alert("The Tracker did not accept this key"+(syncError?" ("+syncError+")":"")+". Run createOwnerLink in the Tracker and paste the link it logs.")}});
+}
+function ownerSignOut(){
+ try{localStorage.removeItem(BOOKKEY);localStorage.removeItem(OWNERKEY)}catch(e){}
+ $("bookingKey").value="";capacityCache=null;clearTimeout(pushTimer);
+ master=loadMaster();renderAll();applyOwnerUi();showTab("calculator");
+}
+// Team link: ?tracker=<Tracker /exec link> connects this Planner to the Tracker (capacity + shared parameters).
+function takeTrackerParam(){
+ const t=new URLSearchParams(location.search).get("tracker");
+ if(!t||!/^https:\/\/script\.google\.com\/[^?#\s]+\/exec$/.test(t)||t===capacityUrl())return;
+ try{localStorage.setItem(CAPKEY,t)}catch(e){}capacityCache=null;$("capacityUrl").value=t;
+}
+
 // ---- Prefill from an upstream tool (URL parameters or input JSON) ----
 const FIELD_IDS={wireCount:"cct",branchCount:"branch",qty:"qty",customer:"customer",startDate:"startDate"};
 const SAMPLE_INPUT={schema:LTCore.INPUT_SCHEMA,customer:"KOBELCO",wireCount:180,branchCount:25,qty:20,startDate:"2026-10-09",specials:["Marker","Braiding"],
  source:{tool:"BOM Analyzer",drawingNo:"WH-12345",revision:"B",detected:["wireCount","branchCount","specials"],bom:[{partNo:"CN-001",description:"Connector 12P",qty:2,leadTimeDays:21}]}};
 let importSource=null;
 function prefillFromURL(){
- const q=new URLSearchParams(location.search);if(![...q.keys()].length)return;
+ const q=new URLSearchParams(location.search);if(![...q.keys()].filter(k=>k!=="tracker").length)return;
  const g=(...k)=>{for(const x of k)if(q.has(x))return q.get(x)};
  const payload={customer:g("customer"),wireCount:g("wireCount","cct"),branchCount:g("branchCount","branch"),qty:g("qty"),startDate:g("startDate","start"),rocketEtd:g("rocketEtd","requiredEtd"),specials:g("specials"),repeat:g("repeat"),
   source:{tool:g("tool")||"URL",drawingNo:g("drawingNo","drawing"),revision:g("revision","rev"),cctSource:g("cctSource"),branchSource:g("branchSource")}};
