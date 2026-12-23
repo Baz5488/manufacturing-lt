@@ -85,7 +85,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <div class="field"><label>Plan From</label><select id="planMode"><option value="forward">Start date → ETD</option><option value="backward">Required ETD → latest start date</option></select></div>
 <div class="field" id="startField"><label>Manufacturing Start Date</label><input id="startDate" type="date"></div>
 <div class="field" id="requiredField" style="display:none"><label>Required ETD <span class="muted">(must meet the customer due date)</span></label><input id="requiredEtd" type="date"></div>
-<div class="field"><label>Record in Tracker <span class="muted">(optional)</span></label><div class="checks"><label class="check"><input type="checkbox" id="bookProduction"><span><b>Production</b> — book the CCT on its ETD week</span></label><label class="check"><input type="checkbox" id="bookQuotation"><span><b>Quotation</b> — record only</span></label></div></div>
+<div class="field" id="recordField" style="display:none"><label>Record in Tracker <span class="muted">(optional)</span></label><div class="checks"><label class="check"><input type="checkbox" id="bookProduction"><span><b>Production</b> — book the CCT on its ETD week</span></label><label class="check"><input type="checkbox" id="bookQuotation"><span><b>Quotation</b> — record only</span></label></div></div>
 <div class="field" id="bookRefField" style="display:none"><label>ASSY No. <span class="muted" id="bookRefHint"></span></label><input id="bookRef" autocomplete="off" placeholder="e.g. YA00102345-004"></div>
 <button class="primary" id="calcBtn">CALCULATE LEAD TIME</button><div id="inputNotice"></div>
 </div>
@@ -266,10 +266,10 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}pre{bac
 <p>This is a static PWA. Upload all files in this folder to the root of a GitHub repository and enable GitHub Pages.</p>
 </div>
 </section>
-<div class="footer">PROTO CONTROL · Planner v3.28 (Manufacturing LT Calculator) • Offline PWA · <a href="#" id="ownerLink" style="color:inherit">🔑 Owner sign-in</a></div>
+<div class="footer">PROTO CONTROL · Planner v3.29 (Manufacturing LT Calculator) • Offline PWA · <a href="#" id="ownerLink" style="color:inherit">🔑 Owner sign-in</a></div>
 </div>
 
-<script src="lt-core.js?v=3.28"></script>
+<script src="lt-core.js?v=3.29"></script>
 <script>
 const DEFAULT=LTCore.DEFAULT_MASTER, clone=LTCore.clone, normalize=LTCore.normalizeMaster;
 const KEY="manufacturing_lt_v2_master", HIST="manufacturing_lt_v2_history", DEFKEY="manufacturing_lt_v2_user_default";
@@ -873,6 +873,9 @@ function masterApiUrl(extra){const b=capacityUrl();return b+(b.includes("?")?"&"
 function applyOwnerUi(){
  const own=isOwner();
  $("masterTab").style.display=own?"":"none";
+ // Booking needs the owner key: the team does not see Record in Tracker at all.
+ $("recordField").style.display=own?"":"none";
+ if(!own){$("bookProduction").checked=false;$("bookQuotation").checked=false;bookingFields()}
  $("ownerLink").textContent=own?"🔑 Owner: Master Data":"🔑 Owner sign-in";
  if(!own&&$("master").classList.contains("active"))showTab("calculator");
  const base=capacityUrl().split("?")[0];

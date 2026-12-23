@@ -367,3 +367,6 @@ const result = LTCore.calcLeadTime(inputs, master); // { status: "ok" | "review"
 - **Team link**: `index.html?tracker=<Tracker /exec link>` (copy it from the top of Master Data) connects a team member's Planner to the Tracker for capacity and the shared parameters. Until the Tracker answers, the Planner uses the last shared copy, or the built-in parameters.
 - Material readiness files and settings are in the Master Data tab, so they are owner-only too.
 - Tracker (Code.gs): `doGet ?api=master[&key=…][&callback=…]` returns `{ schema: "planner-master@1", master, savedAt, owner }`; `doPost { api: "master", key, master }` saves (owner key only).
+
+### V3.29
+- **Record in Tracker** (Production / Quotation) is shown only to the Planner owner. The team does not see it, since booking needs the owner key.
